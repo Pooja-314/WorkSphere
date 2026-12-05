@@ -1,0 +1,14 @@
+# Default code owner for the repository.
+# Replace @worksphere-owner with your GitHub username once pushed to GitHub.
+# NOTE: CODEOWNERS automatically requests reviews on matching paths.
+# Actual mandatory approval before merging requires enabling GitHub Branch
+# Protection or Repository Rulesets ("Require review from Code Owners") on `main`.
+* @worksphere-owner
+
+# Critical security, schema, and infrastructure paths
+/prisma/ @worksphere-owner
+/apps/api/ @worksphere-owner
+/apps/worker/ @worksphere-owner
+/apps/analytics/ @worksphere-owner
+/infra/ @worksphere-owner
+/.github/ @worksphere-owner

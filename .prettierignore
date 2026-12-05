@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.next/
+coverage/
+package-lock.json
+.venv/
+__pycache__/
+docs/handbook-screenshots/
