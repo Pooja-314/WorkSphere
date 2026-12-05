@@ -24,7 +24,14 @@
     "infra:up": "docker compose --env-file .env -f infra/docker/docker-compose.local.yml up -d",
     "infra:down": "docker compose --env-file .env -f infra/docker/docker-compose.local.yml down",
     "infra:ps": "docker compose --env-file .env -f infra/docker/docker-compose.local.yml ps",
-    "infra:logs": "docker compose --env-file .env -f infra/docker/docker-compose.local.yml logs -f"
+    "infra:logs": "docker compose --env-file .env -f infra/docker/docker-compose.local.yml logs -f",
+    "prisma:validate": "prisma validate",
+    "prisma:format": "prisma format",
+    "prisma:generate": "prisma generate"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.2.1",
+    "argon2": "^0.41.1"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
@@ -32,6 +39,7 @@
     "eslint-config-prettier": "^9.1.0",
     "globals": "^15.14.0",
     "prettier": "^3.4.2",
+    "prisma": "^6.2.1",
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.19.1"
   }
