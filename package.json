@@ -20,7 +20,11 @@
     "format:check": "prettier --check .",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
-    "build": "npm run build --workspaces --if-present"
+    "build": "npm run build --workspaces --if-present",
+    "infra:up": "docker compose --env-file .env -f infra/docker/docker-compose.local.yml up -d",
+    "infra:down": "docker compose --env-file .env -f infra/docker/docker-compose.local.yml down",
+    "infra:ps": "docker compose --env-file .env -f infra/docker/docker-compose.local.yml ps",
+    "infra:logs": "docker compose --env-file .env -f infra/docker/docker-compose.local.yml logs -f"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",

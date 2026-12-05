@@ -1,5 +1,38 @@
 # Infrastructure & Operations (`infra`)
 
-Dockerfiles, Docker Compose configurations (local, staging, production-like), reverse proxy configs (Caddy/Nginx), and PostgreSQL backup/restore scripts (Assessments 09, 14, 15).
+Docker Compose configurations, PostgreSQL role bootstrap scripts, reverse proxy configs, and backup/restore tooling (Assessments 09, 14, 15).
 
-- **Status:** Milestone 0 scaffold (local Docker Compose begins in Milestone 1; production containers in Milestone 6).
+## Local Development Stack (`infra/docker/docker-compose.local.yml`)
+
+All published ports are bound strictly to `127.0.0.1` (loopback only) so local infrastructure is never exposed to your LAN/Wi-Fi.
+
+| Service | Image | Loopback Ports | Purpose | Health Check |
+| :--- | :--- | :--- | :--- | :--- |
+| `postgres` | `postgres:16-alpine` | `127.0.0.1:5432` | Authoritative PostgreSQL database with 3-role separation & RLS | `pg_isready` |
+| `redis` | `redis:7-alpine` | `127.0.0.1:6379` | BullMQ queues, Socket.IO pub/sub adapter, rate limits, cache | `redis-cli ping` |
+| `mailpit` | `axllent/mailpit:v1.21` | `127.0.0.1:1025` (SMTP), `127.0.0.1:8025` (Web UI) | Local SMTP capture server & inbox UI (₹0) | `/mailpit readyz` (HTTP `/readyz` + SMTP) |
+| `minio` | `pgsty/minio@sha256:b6bfe723...` | `127.0.0.1:9000` (S3 API), `127.0.0.1:9001` (Console) | Local S3-compatible object storage (₹0) | `curl -fsS http://127.0.0.1:9000/minio/health/live` |
+
+### Pinned Image Choices
+
+- **`axllent/mailpit:v1.21`**: Supports native `/mailpit readyz` CLI and HTTP `GET /readyz` health endpoints in a minimal container.
+- **`pgsty/minio@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372`** (MinIO `RELEASE.2026-08-04T00-00-00Z`, GNU AGPLv3):
+  - **Why needed:** Upstream MinIO removed/restricted anonymous container pulls from `minio/minio` on Docker Hub and `quay.io/minio/minio`.
+  - **Source & Provenance:** Built and published by the **Pigsty (`pgsty`)** open-source PostgreSQL/infrastructure team (originally `github.com/pgsty/minio`, evolved/rebranded to `github.com/pgsty/silo` on GitHub & Docker Hub).
+  - **Maintenance Status:** Actively maintained community fork providing multi-arch builds (`amd64`/`arm64`), security patch backports, restored open-source web console, and bundled `curl`/`mc`.
+  - **Scope:** Pinned by immutable SHA256 digest for **local development only**; production uses any S3-compatible provider (AWS S3 / Cloudflare R2) via env vars with zero code changes.
+
+## PostgreSQL 3-Role Security Architecture
+
+`infra/docker/postgres/01-init-roles.sh` provisions three strictly separated roles from environment variables (zero hardcoded passwords):
+
+1. **`worksphere_bootstrap`** (`rolsuper = true`): Initial PostgreSQL superuser created by the official image. Used **only** during first-time empty-volume bootstrap. Never used by Prisma or runtime services.
+2. **`worksphere_admin`** (`rolsuper = false`, `rolbypassrls = false`): Non-superuser owner of the `worksphere` database and `public` schema. Used exclusively via `DATABASE_MIGRATION_URL` by Prisma CLI migrations (`CREATE TABLE`, `ALTER TABLE`, `CREATE INDEX`, `CREATE POLICY`, `ENABLE/FORCE ROW LEVEL SECURITY`). Because it owns the `public` schema and tables it creates, Prisma migrations operate cleanly without requiring superuser privileges.
+3. **`worksphere_app`** (`rolsuper = false`, `rolbypassrls = false`): Least-privilege runtime role used by `DATABASE_URL`. Granted `CONNECT` on database, `USAGE` (not `CREATE`) on `public`, and `SELECT, INSERT, UPDATE, DELETE` on current and **future** tables/sequences via `ALTER DEFAULT PRIVILEGES FOR ROLE worksphere_admin IN SCHEMA public`.
+
+### PostgreSQL Init Script Single-Run Behavior
+
+Docker's official `postgres` image executes scripts in `/docker-entrypoint-initdb.d/` **only once**, when the `worksphere_pgdata` volume is initially empty. Restarting the container will **not** re-run `01-init-roles.sh`.
+
+- To re-initialize a fresh local database from scratch: `docker compose --env-file .env -f infra/docker/docker-compose.local.yml down -v`
+- Any schema or RLS policy changes after initial bootstrap must be added as versioned Prisma migrations (Phase 1B+).
