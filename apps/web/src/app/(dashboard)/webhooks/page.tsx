@@ -37,23 +37,37 @@ export default function WebhooksPage() {
   } = useQuery({
     queryKey: ['webhooks', orgId],
     queryFn: () =>
-      apiClient.get<{ endpoints: WebhookEndpointDto[] }>(
-        `/organizations/${orgId}/webhooks?limit=50`,
-      ),
+      apiClient.get<{
+        items: WebhookEndpointDto[];
+        total: number;
+        limit: number;
+        offset: number;
+      }>(`/organizations/${orgId}/webhooks?limit=50`),
     enabled: Boolean(orgId && canRead),
   });
 
-  const endpoints = endpointsRes?.endpoints ?? [];
+  const endpoints = endpointsRes?.items ?? [];
   const activeEndpointId = selectedEndpointId ?? endpoints[0]?.id ?? null;
+
+  type WebhookDeliveryListItem = WebhookDeliveryDto & {
+    eventType?: string;
+    attempts?: number;
+    httpStatus?: number | null;
+  };
 
   const { data: deliveriesRes, isLoading: deliveriesLoading } = useQuery({
     queryKey: ['webhook-deliveries', orgId, activeEndpointId],
     queryFn: () =>
-      apiClient.get<{ deliveries: WebhookDeliveryDto[] }>(
-        `/organizations/${orgId}/webhooks/${activeEndpointId}/deliveries?limit=25`,
-      ),
+      apiClient.get<{
+        items: WebhookDeliveryListItem[];
+        total: number;
+        limit: number;
+        offset: number;
+      }>(`/organizations/${orgId}/webhooks/${activeEndpointId}/deliveries?limit=25`),
     enabled: Boolean(orgId && activeEndpointId && canRead),
   });
+
+  const deliveries = deliveriesRes?.items ?? [];
 
   const createMutation = useMutation({
     mutationFn: () =>
@@ -315,37 +329,41 @@ export default function WebhooksPage() {
             </h2>
             {deliveriesLoading ? (
               <p className="mt-4 text-sm text-slate-500">Loading deliveries...</p>
-            ) : (deliveriesRes?.deliveries?.length ?? 0) === 0 ? (
+            ) : deliveries.length === 0 ? (
               <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">
                 No deliveries recorded for this endpoint yet.
               </p>
             ) : (
               <ul className="mt-4 space-y-2.5">
-                {deliveriesRes!.deliveries.map((d) => (
-                  <li
-                    key={d.id}
-                    className="rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono font-medium">{d.eventName}</span>
-                      <StatusBadge value={d.status} />
-                    </div>
-                    <p className="mt-1 text-slate-500">
-                      Attempts: {d.attemptCount}{' '}
-                      {d.httpStatusCode ? `• HTTP ${d.httpStatusCode}` : ''}
-                    </p>
-                    {canWrite && (d.status === 'FAILED' || d.status === 'DEAD_LETTER') && (
-                      <button
-                        type="button"
-                        onClick={() => replayMutation.mutate(d.id)}
-                        className="mt-2 inline-flex items-center gap-1 rounded bg-brand-600 px-2 py-1 text-xs font-semibold text-white hover:bg-brand-700"
-                      >
-                        <RotateCw className="h-3 w-3" aria-hidden={true} />
-                        Replay
-                      </button>
-                    )}
-                  </li>
-                ))}
+                {deliveries.map((d) => {
+                  const eventLabel = d.eventType ?? d.eventName;
+                  const attemptCount = d.attempts ?? d.attemptCount;
+                  const httpCode = d.httpStatus ?? d.httpStatusCode;
+                  return (
+                    <li
+                      key={d.id}
+                      className="rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-medium">{eventLabel}</span>
+                        <StatusBadge value={d.status} />
+                      </div>
+                      <p className="mt-1 text-slate-500">
+                        Attempts: {attemptCount} {httpCode ? `• HTTP ${httpCode}` : ''}
+                      </p>
+                      {canWrite && (d.status === 'FAILED' || d.status === 'DEAD_LETTER') && (
+                        <button
+                          type="button"
+                          onClick={() => replayMutation.mutate(d.id)}
+                          className="mt-2 inline-flex items-center gap-1 rounded bg-brand-600 px-2 py-1 text-xs font-semibold text-white hover:bg-brand-700"
+                        >
+                          <RotateCw className="h-3 w-3" aria-hidden={true} />
+                          Replay
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>
