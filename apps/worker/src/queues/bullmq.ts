@@ -1,0 +1,162 @@
+import crypto from 'node:crypto';
+import { Queue, type ConnectionOptions, type JobsOptions } from 'bullmq';
+import { Redis } from 'ioredis';
+
+export const QUEUE_NAMES = {
+  DOMAIN_EVENTS: 'domain-events',
+  NOTIFICATIONS: 'notifications',
+  WORKFLOWS: 'workflows',
+  DEAD_LETTER: 'dead-letter',
+} as const;
+
+export interface OutboxJobPayload {
+  outboxEventId: string;
+  organizationId: string;
+  eventType: string;
+  aggregateType: string;
+  aggregateId: string;
+  payload: Record<string, unknown>;
+  correlationId: string;
+  idempotencyKey: string;
+  createdAt: string;
+}
+
+export interface DeadLetterJobPayload extends OutboxJobPayload {
+  attempts: number;
+  lastError: string;
+  deadLetteredAt: string;
+}
+
+/**
+ * Derives a deterministic, BullMQ-safe job ID from the outbox idempotency key.
+ * BullMQ rejects colons (`:`) in custom job IDs; a SHA-256 hex digest avoids
+ * delimiter conflicts while guaranteeing identical IDs across retries and crash
+ * recovery.
+ */
+export function deriveDeterministicJobId(idempotencyKey: string, prefix = 'outbox'): string {
+  const digest = crypto.createHash('sha256').update(idempotencyKey, 'utf8').digest('hex');
+  return `${prefix}_${digest}`;
+}
+
+export function buildRedisConnectionOptions(redisUrl: string): ConnectionOptions {
+  const parsed = new URL(redisUrl);
+  const dbIndex =
+    parsed.pathname && parsed.pathname.length > 1
+      ? Number.parseInt(parsed.pathname.slice(1), 10)
+      : 0;
+
+  return {
+    host: parsed.hostname,
+    port: parsed.port ? Number.parseInt(parsed.port, 10) : 6379,
+    username: parsed.username ? decodeURIComponent(parsed.username) : undefined,
+    password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
+    db: Number.isNaN(dbIndex) ? 0 : dbIndex,
+    maxRetriesPerRequest: null,
+    enableReadyCheck: true,
+    ...(parsed.protocol === 'rediss:' ? { tls: {} } : {}),
+  };
+}
+
+/**
+ * Default BullMQ job options for downstream consumer retries.
+ *
+ * IMPORTANT (At-Least-Once Semantics):
+ * Retaining completed jobs (`age: 3600, count: 1000`) extends BullMQ's
+ * best-effort `jobId` deduplication window, but if a completed job is evicted
+ * from Redis before PostgreSQL commits `PUBLISHED`, a restarted relay will
+ * re-enqueue the event. Downstream consumers MUST therefore enforce
+ * PostgreSQL-level idempotency (e.g. `notification_deliveries` unique keys).
+ */
+export const DEFAULT_JOB_OPTIONS: JobsOptions = {
+  attempts: 5,
+  backoff: {
+    type: 'exponential',
+    delay: 1000,
+  },
+  removeOnComplete: { age: 3600, count: 1000 },
+  removeOnFail: { age: 86_400, count: 5000 },
+};
+
+export interface OutboxQueuePublisher {
+  publishDomainEvent(event: OutboxJobPayload): Promise<string>;
+  publishDeadLetter(event: DeadLetterJobPayload): Promise<string>;
+}
+
+export interface WorkerQueues extends OutboxQueuePublisher {
+  readonly domainEvents: Queue<OutboxJobPayload>;
+  readonly notifications: Queue<OutboxJobPayload>;
+  readonly workflows: Queue<OutboxJobPayload>;
+  readonly deadLetter: Queue<DeadLetterJobPayload>;
+  ping(): Promise<string>;
+  close(): Promise<void>;
+}
+
+export function createWorkerQueues(redisUrl: string, prefix: string): WorkerQueues {
+  const connection = buildRedisConnectionOptions(redisUrl);
+  const healthClient = new Redis(redisUrl, {
+    maxRetriesPerRequest: 1,
+    enableReadyCheck: true,
+    lazyConnect: true,
+  });
+
+  const domainEvents = new Queue<OutboxJobPayload>(QUEUE_NAMES.DOMAIN_EVENTS, {
+    connection,
+    prefix,
+    defaultJobOptions: DEFAULT_JOB_OPTIONS,
+  });
+  const notifications = new Queue<OutboxJobPayload>(QUEUE_NAMES.NOTIFICATIONS, {
+    connection,
+    prefix,
+    defaultJobOptions: DEFAULT_JOB_OPTIONS,
+  });
+  const workflows = new Queue<OutboxJobPayload>(QUEUE_NAMES.WORKFLOWS, {
+    connection,
+    prefix,
+    defaultJobOptions: DEFAULT_JOB_OPTIONS,
+  });
+  const deadLetter = new Queue<DeadLetterJobPayload>(QUEUE_NAMES.DEAD_LETTER, {
+    connection,
+    prefix,
+    defaultJobOptions: {
+      attempts: 1,
+      removeOnComplete: false,
+      removeOnFail: false,
+    },
+  });
+
+  return {
+    domainEvents,
+    notifications,
+    workflows,
+    deadLetter,
+
+    async publishDomainEvent(event: OutboxJobPayload): Promise<string> {
+      const jobId = deriveDeterministicJobId(event.idempotencyKey, 'outbox');
+      const job = await domainEvents.add(event.eventType, event, { jobId });
+      return job.id ?? jobId;
+    },
+
+    async publishDeadLetter(event: DeadLetterJobPayload): Promise<string> {
+      const jobId = deriveDeterministicJobId(event.idempotencyKey, 'dlq');
+      const job = await deadLetter.add(`dlq:${event.eventType}`, event, { jobId });
+      return job.id ?? jobId;
+    },
+
+    async ping(): Promise<string> {
+      if (healthClient.status === 'wait') {
+        await healthClient.connect();
+      }
+      return healthClient.ping();
+    },
+
+    async close(): Promise<void> {
+      await Promise.allSettled([
+        domainEvents.close(),
+        notifications.close(),
+        workflows.close(),
+        deadLetter.close(),
+        healthClient.quit(),
+      ]);
+    },
+  };
+}

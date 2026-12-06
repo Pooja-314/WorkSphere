@@ -1,0 +1,72 @@
+import path from 'node:path';
+import dotenv from 'dotenv';
+import { parseWorkerEnv } from './config/env.js';
+import { createWorkerLogger } from './lib/logger.js';
+import { WorkerDbClient } from './db/workerDb.js';
+import { createWorkerQueues } from './queues/bullmq.js';
+import { OutboxRelay } from './outbox/outbox.relay.js';
+
+dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
+
+async function main(): Promise<void> {
+  const env = parseWorkerEnv(process.env);
+  const logger = createWorkerLogger(env.LOG_LEVEL, env.NODE_ENV);
+
+  const db = new WorkerDbClient(env.DATABASE_URL);
+  const queues = createWorkerQueues(env.REDIS_URL, env.BULLMQ_QUEUE_PREFIX);
+
+  await db.ping();
+  await queues.ping();
+
+  const relay = new OutboxRelay(
+    db,
+    queues,
+    {
+      pollIntervalMs: env.OUTBOX_POLL_INTERVAL_MS,
+      backoffBaseMs: env.OUTBOX_BACKOFF_BASE_MS,
+      backoffMaxMs: env.OUTBOX_BACKOFF_MAX_MS,
+      orgDiscoveryLimit: env.OUTBOX_ORG_DISCOVERY_LIMIT,
+      batchSize: env.OUTBOX_BATCH_SIZE,
+      maxAttempts: env.OUTBOX_MAX_ATTEMPTS,
+    },
+    logger,
+  );
+
+  let shuttingDown = false;
+  const shutdown = async (signal: string): Promise<void> => {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
+    logger.info({ signal }, 'Shutting down WorkSphere worker gracefully');
+    try {
+      await relay.stop();
+      await queues.close();
+      await db.close();
+      logger.info('WorkSphere worker shutdown complete');
+      process.exit(0);
+    } catch (error) {
+      logger.error({ error }, 'Error during worker shutdown');
+      process.exit(1);
+    }
+  };
+
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+
+  relay.start();
+  logger.info(
+    {
+      pollIntervalMs: env.OUTBOX_POLL_INTERVAL_MS,
+      batchSize: env.OUTBOX_BATCH_SIZE,
+      maxAttempts: env.OUTBOX_MAX_ATTEMPTS,
+      queuePrefix: env.BULLMQ_QUEUE_PREFIX,
+    },
+    'WorkSphere outbox relay started',
+  );
+}
+
+main().catch((error) => {
+  console.error('Fatal worker startup error:', error);
+  process.exit(1);
+});
