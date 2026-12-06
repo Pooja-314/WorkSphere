@@ -6,22 +6,27 @@ import type { Logger } from 'pino';
 import type { AppEnv } from './config/env.js';
 import type { DbPools } from './db/dbPools.js';
 import { ForbiddenError } from './lib/errors.js';
+import { createMailer, type Mailer } from './lib/mailer.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { createRateLimiter } from './middleware/rateLimit.js';
 import { createErrorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { createHealthRouter } from './modules/health/health.routes.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { createOrganizationsRouter } from './modules/organizations/org.routes.js';
+import { createInvitationsPublicRouter } from './modules/invitations/invitation.routes.js';
+import { createPlatformAuditRouter } from './modules/platform-audit/platformAudit.routes.js';
 
 export interface CreateAppOptions {
   env: AppEnv;
   dbPools: DbPools;
   logger: Logger;
+  mailer?: Mailer;
   mountApiRoutes?: (apiV1Router: Router) => void;
 }
 
 export function createApp(options: CreateAppOptions): Express {
   const { env, dbPools, logger, mountApiRoutes } = options;
+  const mailer = options.mailer ?? createMailer(env);
   const app = express();
 
   app.disable('x-powered-by');
@@ -81,7 +86,9 @@ export function createApp(options: CreateAppOptions): Express {
 
   const apiV1Router = Router();
   apiV1Router.use('/auth', createAuthRouter(dbPools, env));
-  apiV1Router.use('/organizations', createOrganizationsRouter(dbPools, env));
+  apiV1Router.use('/organizations', createOrganizationsRouter(dbPools, env, mailer));
+  apiV1Router.use('/invitations', createInvitationsPublicRouter(dbPools, env, mailer));
+  apiV1Router.use('/platform', createPlatformAuditRouter(dbPools, env));
   if (mountApiRoutes) {
     mountApiRoutes(apiV1Router);
   }

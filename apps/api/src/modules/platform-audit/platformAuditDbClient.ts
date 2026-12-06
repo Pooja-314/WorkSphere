@@ -32,17 +32,42 @@ export class PlatformAuditDbClient {
   public async listLogs(params: {
     limit: number;
     offset: number;
+    action?: string;
+    resourceType?: string;
+    actorId?: string;
   }): Promise<{ rows: PlatformAuditLogRow[]; total: number }> {
+    const conditions: string[] = [];
+    const values: unknown[] = [];
+
+    if (params.action) {
+      values.push(params.action);
+      conditions.push(`action = $${values.length}`);
+    }
+    if (params.resourceType) {
+      values.push(params.resourceType);
+      conditions.push(`resource_type = $${values.length}`);
+    }
+    if (params.actorId) {
+      values.push(params.actorId);
+      conditions.push(`actor_id = $${values.length}`);
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const limitIdx = values.length + 1;
+    const offsetIdx = values.length + 2;
+
     const [dataRes, countRes] = await Promise.all([
       this.pool.query<PlatformAuditLogRow>(
         `SELECT id, actor_id, action, resource_type, resource_id, metadata, correlation_id, ip_address, created_at
          FROM public.platform_audit_logs
+         ${whereClause}
          ORDER BY created_at DESC
-         LIMIT $1 OFFSET $2`,
-        [params.limit, params.offset],
+         LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+        [...values, params.limit, params.offset],
       ),
       this.pool.query<{ total: number }>(
-        `SELECT COUNT(*)::int AS total FROM public.platform_audit_logs`,
+        `SELECT COUNT(*)::int AS total FROM public.platform_audit_logs ${whereClause}`,
+        values,
       ),
     ]);
     return {

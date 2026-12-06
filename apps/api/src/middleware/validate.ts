@@ -38,7 +38,12 @@ export function validateRequest(schemas: ValidationSchemas) {
           });
         }
       } else {
-        req.query = parsed.data as Request['query'];
+        Object.defineProperty(req, 'query', {
+          value: parsed.data,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        });
       }
     }
 

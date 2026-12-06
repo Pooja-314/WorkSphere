@@ -1,9 +1,19 @@
 import { Router } from 'express';
 import type { AppEnv } from '../../config/env.js';
 import type { DbPools } from '../../db/dbPools.js';
+import type { Mailer } from '../../lib/mailer.js';
 import { createAuthenticateMiddleware } from '../../middleware/authenticate.js';
 import { createRequireTenantContextMiddleware } from '../../middleware/requireTenantContext.js';
 import { validateRequest } from '../../middleware/validate.js';
+import { auditLogsQuerySchema } from '../audit/audit.schemas.js';
+import { TenantAuditService } from '../audit/audit.service.js';
+import { TenantAuditController } from '../audit/audit.controller.js';
+import {
+  createInvitationBodySchema,
+  invitationIdParamsSchema,
+} from '../invitations/invitation.schemas.js';
+import { InvitationService } from '../invitations/invitation.service.js';
+import { InvitationController } from '../invitations/invitation.controller.js';
 import {
   createOrganizationBodySchema,
   memberUserIdParamsSchema,
@@ -14,11 +24,19 @@ import {
 import { OrganizationService } from './org.service.js';
 import { OrganizationController } from './org.controller.js';
 
-export function createOrganizationsRouter(dbPools: DbPools, env: AppEnv): Router {
+export function createOrganizationsRouter(dbPools: DbPools, env: AppEnv, mailer: Mailer): Router {
   const router = Router();
   const authenticate = createAuthenticateMiddleware(env.JWT_ACCESS_SECRET);
   const service = new OrganizationService(dbPools);
   const controller = new OrganizationController(service);
+  const invitationService = new InvitationService(
+    dbPools,
+    mailer,
+    env.CORS_ORIGINS[0] ?? 'http://localhost:3000',
+  );
+  const invitationController = new InvitationController(invitationService);
+  const auditService = new TenantAuditService(dbPools);
+  const auditController = new TenantAuditController(auditService);
 
   const requireOrgRead = createRequireTenantContextMiddleware(dbPools, { permission: 'org:read' });
   const requireOrgUpdate = createRequireTenantContextMiddleware(dbPools, {
@@ -35,6 +53,12 @@ export function createOrganizationsRouter(dbPools: DbPools, env: AppEnv): Router
   });
   const requireMemberLeave = createRequireTenantContextMiddleware(dbPools, {
     permission: 'membership:leave_self',
+  });
+  const requireInvitationManage = createRequireTenantContextMiddleware(dbPools, {
+    permission: 'invitation:manage',
+  });
+  const requireAuditRead = createRequireTenantContextMiddleware(dbPools, {
+    permission: 'audit:read',
   });
 
   // Authenticated user-level organization routes
@@ -86,6 +110,37 @@ export function createOrganizationsRouter(dbPools: DbPools, env: AppEnv): Router
     controller.removeMember,
   );
   router.post('/:orgId/leave', authenticate, requireMemberLeave, controller.leave);
+
+  // Tenant-scoped invitation management routes (OWNER only)
+  router.post(
+    '/:orgId/invitations',
+    authenticate,
+    requireInvitationManage,
+    validateRequest({ body: createInvitationBodySchema }),
+    invitationController.create,
+  );
+  router.get(
+    '/:orgId/invitations',
+    authenticate,
+    requireInvitationManage,
+    invitationController.list,
+  );
+  router.delete(
+    '/:orgId/invitations/:invitationId',
+    authenticate,
+    requireInvitationManage,
+    validateRequest({ params: invitationIdParamsSchema }),
+    invitationController.revoke,
+  );
+
+  // Tenant-scoped audit logs (OWNER and AUDITOR read-only)
+  router.get(
+    '/:orgId/audit-logs',
+    authenticate,
+    requireAuditRead,
+    validateRequest({ query: auditLogsQuerySchema }),
+    auditController.listOrganizationLogs,
+  );
 
   return router;
 }
