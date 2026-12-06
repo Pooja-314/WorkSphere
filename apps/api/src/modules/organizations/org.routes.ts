@@ -14,6 +14,8 @@ import {
 } from '../invitations/invitation.schemas.js';
 import { InvitationService } from '../invitations/invitation.service.js';
 import { InvitationController } from '../invitations/invitation.controller.js';
+import { createTeamsRouter } from '../teams/team.routes.js';
+import { createProjectsRouter } from '../projects/project.routes.js';
 import {
   createOrganizationBodySchema,
   memberUserIdParamsSchema,
@@ -141,6 +143,10 @@ export function createOrganizationsRouter(dbPools: DbPools, env: AppEnv, mailer:
     validateRequest({ query: auditLogsQuerySchema }),
     auditController.listOrganizationLogs,
   );
+
+  // Tenant-scoped Teams, Projects & Milestones (Phase 3 Batch 3A)
+  router.use('/:orgId/teams', createTeamsRouter(dbPools, env));
+  router.use('/:orgId/projects', createProjectsRouter(dbPools, env));
 
   return router;
 }

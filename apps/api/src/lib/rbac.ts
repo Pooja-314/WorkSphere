@@ -9,6 +9,8 @@ export type OrgPermission =
   | 'membership:remove_other'
   | 'membership:leave_self'
   | 'invitation:manage'
+  | 'team:read'
+  | 'team:write'
   | 'project:read'
   | 'project:write'
   | 'task:read'
@@ -31,6 +33,8 @@ const ORG_ROLE_PERMISSIONS: Readonly<Record<OrganizationRole, ReadonlySet<OrgPer
     'membership:remove_other',
     'membership:leave_self',
     'invitation:manage',
+    'team:read',
+    'team:write',
     'project:read',
     'project:write',
     'task:read',
@@ -41,6 +45,8 @@ const ORG_ROLE_PERMISSIONS: Readonly<Record<OrganizationRole, ReadonlySet<OrgPer
     'org:read',
     'membership:read',
     'membership:leave_self',
+    'team:read',
+    'team:write',
     'project:read',
     'project:write',
     'task:read',
@@ -50,6 +56,7 @@ const ORG_ROLE_PERMISSIONS: Readonly<Record<OrganizationRole, ReadonlySet<OrgPer
     'org:read',
     'membership:read',
     'membership:leave_self',
+    'team:read',
     'project:read',
     'task:read',
     'task:write',
@@ -58,6 +65,7 @@ const ORG_ROLE_PERMISSIONS: Readonly<Record<OrganizationRole, ReadonlySet<OrgPer
     'org:read',
     'membership:read',
     'membership:leave_self',
+    'team:read',
     'project:read',
     'task:read',
     'audit:read',
