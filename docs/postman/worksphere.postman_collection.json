@@ -1,0 +1,408 @@
+{
+  "info": {
+    "_postman_id": "b6d91a5e-4c12-4e7a-9b30-7a1d88f4c101",
+    "name": "WorkSphere Multi-Tenant API (v1)",
+    "description": "Complete Postman v2.1 collection for WorkSphere covering Auth, Organizations, Memberships, Invitations, Teams, Projects, Milestones, Tasks, Comments, Attachments, Notifications, Workflows, Outbound Webhooks, Realtime SSE, Sandbox Billing, Audit Logs, and OpenAPI Docs.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:4000",
+      "type": "string"
+    },
+    {
+      "key": "accessToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "orgId",
+      "value": "20000000-0000-4000-8000-000000000001",
+      "type": "string"
+    },
+    {
+      "key": "projectId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "taskId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "workflowId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "webhookId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "billingSignature",
+      "value": "t=1796580000,v1=replace_with_hmac_sha256_hex",
+      "type": "string"
+    }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "Health & Docs",
+      "item": [
+        {
+          "name": "Health Liveness",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{baseUrl}}/health"
+          }
+        },
+        {
+          "name": "Health Readiness",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{baseUrl}}/ready"
+          }
+        },
+        {
+          "name": "Get OpenAPI 3.1 Spec (YAML)",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/openapi.yaml"
+          }
+        },
+        {
+          "name": "Interactive Swagger UI Docs",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/docs"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Register User",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"alice@acme.example\",\n  \"password\": \"StrongPassword!2026\",\n  \"fullName\": \"Alice Mercer\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/auth/register"
+          }
+        },
+        {
+          "name": "Login (Saves accessToken)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const data = pm.response.json();",
+                  "  if (data.accessToken) pm.collectionVariables.set('accessToken', data.accessToken);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"owner@alpha.worksphere.local\",\n  \"password\": \"Password123!\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/auth/login"
+          }
+        },
+        {
+          "name": "Current User Profile (/me)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/auth/me"
+          }
+        },
+        {
+          "name": "Refresh Access Token",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Origin", "value": "http://localhost:3000" }],
+            "url": "{{baseUrl}}/api/v1/auth/refresh"
+          }
+        },
+        {
+          "name": "Logout All Sessions",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/v1/auth/logout-all"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Organizations & Memberships",
+      "item": [
+        {
+          "name": "Create Organization",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Acme Robotics\",\n  \"slug\": \"acme-robotics\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/organizations"
+          }
+        },
+        {
+          "name": "List My Organizations",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/organizations"
+          }
+        },
+        {
+          "name": "Get Organization Details",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}"
+          }
+        },
+        {
+          "name": "List Organization Members",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}/members"
+          }
+        },
+        {
+          "name": "Create Invitation (OWNER)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"new.member@acme.example\",\n  \"role\": \"TEAM_MEMBER\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}/invitations"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Teams, Projects & Tasks",
+      "item": [
+        {
+          "name": "Create Team",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Core Platform\",\n  \"description\": \"Backend and infrastructure engineering\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}/teams"
+          }
+        },
+        {
+          "name": "Create Project (Saves projectId)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 201) {",
+                  "  const data = pm.response.json();",
+                  "  if (data.project && data.project.id) pm.collectionVariables.set('projectId', data.project.id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Q1 API Launch\",\n  \"description\": \"Production multi-tenant rollout\",\n  \"status\": \"ACTIVE\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}/projects"
+          }
+        },
+        {
+          "name": "Create Task (Saves taskId)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 201) {",
+                  "  const data = pm.response.json();",
+                  "  if (data.task && data.task.id) pm.collectionVariables.set('taskId', data.task.id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Finalize OpenAPI 3.1 contract\",\n  \"description\": \"Verify all endpoints and examples\",\n  \"priority\": \"HIGH\",\n  \"status\": \"TODO\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}/projects/{{projectId}}/tasks"
+          }
+        },
+        {
+          "name": "Update Task (Optimistic Concurrency)",
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"expectedVersion\": 1,\n  \"status\": \"IN_PROGRESS\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}/tasks/{{taskId}}"
+          }
+        },
+        {
+          "name": "Add Task Comment",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"body\": \"OpenAPI spec verified against live Express routes.\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}/tasks/{{taskId}}/comments"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Notifications, Workflows & Webhooks",
+      "item": [
+        {
+          "name": "List My Notifications",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}/notifications?limit=20&offset=0"
+          }
+        },
+        {
+          "name": "List Workflow Rules",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}/workflows"
+          }
+        },
+        {
+          "name": "List Outbound Webhook Endpoints",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}/webhooks"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Realtime SSE (A07)",
+      "item": [
+        {
+          "name": "Subscribe to Tenant Event Stream (SSE)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "text/event-stream" }],
+            "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}/events/stream"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Sandbox Billing (A08)",
+      "item": [
+        {
+          "name": "Get Organization Subscription & Webhook History",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}/billing/subscription"
+          }
+        },
+        {
+          "name": "Create Sandbox Checkout Intent (OWNER)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"targetPlanTier\": \"PRO\",\n  \"billingEmail\": \"billing@alpha.worksphere.local\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}/billing/checkout-intent"
+          }
+        },
+        {
+          "name": "Deliver Signed Sandbox Billing Webhook",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-WorkSphere-Billing-Signature", "value": "{{billingSignature}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"eventId\":\"evt_sbx_demo_001\",\"type\":\"subscription.upgraded\",\"organizationId\":\"{{orgId}}\",\"planTier\":\"PRO\",\"timestamp\":\"2026-12-06T18:00:00.000Z\"}"
+            },
+            "url": "{{baseUrl}}/api/v1/webhooks/billing/sandbox"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Audit Logs",
+      "item": [
+        {
+          "name": "List Tenant Audit Logs (OWNER / AUDITOR)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}/audit-logs?limit=20&offset=0"
+          }
+        },
+        {
+          "name": "List Platform Audit Logs (Platform Admin)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/platform/audit-logs?limit=20&offset=0"
+          }
+        }
+      ]
+    }
+  ]
+}

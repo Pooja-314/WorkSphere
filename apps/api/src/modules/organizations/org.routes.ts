@@ -24,6 +24,8 @@ import { createAttachmentsRouter } from '../attachments/attachment.routes.js';
 import { createNotificationsRouter } from '../notifications/notification.routes.js';
 import { createWorkflowsRouter } from '../workflows/workflow.routes.js';
 import { createWebhooksRouter } from '../webhooks/webhook.routes.js';
+import { createRealtimeRouter } from '../realtime/realtime.routes.js';
+import { createOrgBillingRouter } from '../billing/billing.routes.js';
 import {
   createOrganizationBodySchema,
   memberUserIdParamsSchema,
@@ -177,6 +179,10 @@ export function createOrganizationsRouter(
 
   // Tenant-scoped Outbound Webhooks (Phase 4 Batch 4D)
   router.use('/:orgId/webhooks', createWebhooksRouter(dbPools, env));
+
+  // Tenant-scoped Real-Time SSE & Sandbox Billing (A07 / A08)
+  router.use('/:orgId/events', createRealtimeRouter(dbPools, env));
+  router.use('/:orgId/billing', createOrgBillingRouter(dbPools, env));
 
   return router;
 }

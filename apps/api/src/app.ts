@@ -16,6 +16,8 @@ import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { createOrganizationsRouter } from './modules/organizations/org.routes.js';
 import { createInvitationsPublicRouter } from './modules/invitations/invitation.routes.js';
 import { createPlatformAuditRouter } from './modules/platform-audit/platformAudit.routes.js';
+import { createBillingWebhookRouter } from './modules/billing/billing.routes.js';
+import { createDocsRouter } from './modules/docs/docs.routes.js';
 
 export interface CreateAppOptions {
   env: AppEnv;
@@ -102,6 +104,8 @@ export function createApp(options: CreateAppOptions): Express {
   );
   apiV1Router.use('/invitations', createInvitationsPublicRouter(dbPools, env, mailer));
   apiV1Router.use('/platform', createPlatformAuditRouter(dbPools, env));
+  apiV1Router.use('/webhooks/billing', createBillingWebhookRouter(dbPools, env));
+  apiV1Router.use('/', createDocsRouter());
   if (mountApiRoutes) {
     mountApiRoutes(apiV1Router);
   }
