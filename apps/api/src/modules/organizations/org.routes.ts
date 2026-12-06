@@ -23,6 +23,7 @@ import { createCommentsRouter } from '../comments/comment.routes.js';
 import { createAttachmentsRouter } from '../attachments/attachment.routes.js';
 import { createNotificationsRouter } from '../notifications/notification.routes.js';
 import { createWorkflowsRouter } from '../workflows/workflow.routes.js';
+import { createWebhooksRouter } from '../webhooks/webhook.routes.js';
 import {
   createOrganizationBodySchema,
   memberUserIdParamsSchema,
@@ -173,6 +174,9 @@ export function createOrganizationsRouter(
 
   // Tenant-scoped Workflow Automation (Phase 4 Batch 4C)
   router.use('/:orgId/workflows', createWorkflowsRouter(dbPools, env));
+
+  // Tenant-scoped Outbound Webhooks (Phase 4 Batch 4D)
+  router.use('/:orgId/webhooks', createWebhooksRouter(dbPools, env));
 
   return router;
 }

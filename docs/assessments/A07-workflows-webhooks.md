@@ -1,4 +1,4 @@
-# A07 — Workflow Automation Engine
+# A07 — Workflow Automation Engine & Outbound Webhooks
 
 ## 1. Overview
 
@@ -41,3 +41,40 @@ User-defined conditions are validated strictly via Zod and evaluated by [workflo
 - Every rule execution acquires a transaction-scoped advisory lock (`pg_advisory_xact_lock(hashtextextended('wf_exec:<orgId>:<ruleId>:<triggerEventId>', 0))`) inside `withTenantTx(organizationId)`.
 - Existing `SUCCEEDED` or `RUNNING` executions for `(orgId, ruleId, triggerEventId)` return `DUPLICATE` immediately, preventing concurrent or replayed jobs from duplicating task mutations, notifications, or emails.
 - Execution transitions strictly follow `trg_workflow_executions_transition`: `PENDING → RUNNING → SUCCEEDED | FAILED`.
+
+---
+
+## 6. Outbound Webhooks & Overdue Task Automation (Phase 4 Batch 4D)
+
+Migration `202612060003_add_outbound_webhooks_and_overdue_discovery` introduces `public.webhook_endpoints`, `public.webhook_deliveries`, `private.enforce_webhook_delivery_transition()`, and `private.tasks_list_overdue_org_ids(INT)` under `FORCE ROW LEVEL SECURITY` and least-privilege grants.
+
+### 6.1 Webhooks REST API (`/api/v1/organizations/:orgId/webhooks`)
+
+| Method   | Path                                                                  | Permission                                             | Purpose                                                                                                                       |
+| -------- | --------------------------------------------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `POST`   | `/api/v1/organizations/:orgId/webhooks`                               | `webhook:write` (`OWNER`, `PROJECT_MANAGER`)           | Register endpoint with SSRF validation, versioned AES-256-GCM secret encryption, one-time `signingSecret` return              |
+| `GET`    | `/api/v1/organizations/:orgId/webhooks`                               | `webhook:read` (`OWNER`, `PROJECT_MANAGER`, `AUDITOR`) | Paginated endpoint listing (never exposes plaintext secret or ciphertext)                                                     |
+| `GET`    | `/api/v1/organizations/:orgId/webhooks/:webhookId`                    | `webhook:read`                                         | Retrieve endpoint metadata                                                                                                    |
+| `PATCH`  | `/api/v1/organizations/:orgId/webhooks/:webhookId`                    | `webhook:write`                                        | Update name, SSRF-validated URL, event subscriptions, or `isActive`                                                           |
+| `DELETE` | `/api/v1/organizations/:orgId/webhooks/:webhookId`                    | `webhook:write`                                        | Soft-delete (`is_active = false, deleted_at = now()`) preserving delivery history                                             |
+| `POST`   | `/api/v1/organizations/:orgId/webhooks/:webhookId/rotate-secret`      | `webhook:write`                                        | Transactional (`FOR UPDATE`) secret rotation + `WEBHOOK_SECRET_ROTATED` audit log; returns new `signingSecret` once           |
+| `POST`   | `/api/v1/organizations/:orgId/webhooks/:webhookId/reencrypt`          | `webhook:write`                                        | Transactional (`FOR UPDATE`) re-encryption to active key version without changing the signing secret                          |
+| `GET`    | `/api/v1/organizations/:orgId/webhooks/:webhookId/deliveries`         | `webhook:read`                                         | Paginated delivery history (`status` filter)                                                                                  |
+| `GET`    | `/api/v1/organizations/:orgId/webhooks/deliveries/:deliveryId`        | `webhook:read`                                         | Retrieve single delivery status and metadata                                                                                  |
+| `POST`   | `/api/v1/organizations/:orgId/webhooks/deliveries/:deliveryId/replay` | `webhook:write`                                        | Authorized manual replay (`FOR UPDATE`, `replay_count + 1`, audit log + transactional `webhook.delivery_replayed` outbox row) |
+
+### 6.2 Versioned Local Encryption Keyring & HMAC Signing
+
+- **Keyring:** `WEBHOOK_ENCRYPTION_KEYS="1:<32+char>,2:<32+char>"` + `WEBHOOK_ENCRYPTION_ACTIVE_KEY_VERSION`. Per-version 256-bit keys are derived via HKDF-SHA256 (`salt = "worksphere-webhook-enc-v" + version`).
+- **Envelope:** `v1:<keyVersion>:<12B-iv-hex>:<16B-tag-hex>:<ciphertext-hex>` with AES-256-GCM AAD bound to `${organizationId}:${endpointId}`.
+- **Decryption:** Cross-checks `row.secret_key_version === envelope.keyVersion` and fails closed if the key version is missing or retired.
+- **Outbound Signature:** Every POST includes `X-WorkSphere-Event`, `X-WorkSphere-Delivery`, `X-WorkSphere-Timestamp`, and `X-WorkSphere-Signature: t=<unixSeconds>,v1=<hmacSha256Hex(secret, timestamp + "." + rawBody)>`.
+
+### 6.3 SSRF Protection & Delivery Reliability
+
+- **SSRF Guard (`apps/worker/src/webhooks/ssrfGuard.ts` & `webhook.http.ts`):** Resolves all DNS A/AAAA records fresh on every delivery attempt, blocks all private/loopback/link-local/cloud-metadata/CGNAT/ULA/multicast/IPv4-mapped-IPv6 ranges, pins the Node HTTP/HTTPS socket directly to the validated IP (preserving `Host` and TLS SNI to defeat DNS rebinding), rejects `3xx` redirects immediately (never auto-followed), and enforces strict per-attempt socket timeouts.
+- **Retries, DLQ & Crash-Safe Manual Replay:** `WebhookProcessor` processes jobs on the dedicated `webhooks` BullMQ queue with bounded exponential backoff retries, PostgreSQL-backed idempotency (`ON CONFLICT (organization_id, webhook_endpoint_id, event_id) DO NOTHING`), and DLQ publication on exhaustion or non-retriable SSRF/decryption failures. Manual replay writes `status = 'PENDING'`, `replay_count + 1`, `audit_logs`, and `outbox_events` (`webhook.delivery_replayed`) in a single transaction so Redis outages can never strand a `PENDING` replay.
+
+### 6.4 Overdue-Task Automation (`apps/worker/src/webhooks/overdue.scanner.ts`)
+
+- Calls the audited `SECURITY DEFINER` function `private.tasks_list_overdue_org_ids(limit)` (owned by `worksphere_auth_definer`, column-level `SELECT (organization_id, status, due_date)` only on `public.tasks`), then queries overdue non-`DONE` tasks strictly inside per-tenant `withTenantTx(orgId)` and emits `task.overdue` to `public.outbox_events` with deterministic daily UTC keys `task.overdue:<orgId>:<taskId>:<YYYY-MM-DD>` + `ON CONFLICT (idempotency_key) DO NOTHING`.

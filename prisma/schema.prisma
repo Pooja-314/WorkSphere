@@ -97,6 +97,13 @@ enum WebhookStatus {
   FAILED
 }
 
+enum WebhookDeliveryStatus {
+  PENDING
+  DELIVERED
+  FAILED
+  DEAD_LETTER
+}
+
 // =============================================================================
 // 1–4. Global Identity & Organization Bridge Tables (FORCE RLS Enabled)
 // =============================================================================
@@ -166,6 +173,8 @@ model Organization {
   notificationDeliveries NotificationDelivery[]
   outboxEvents           OutboxEvent[]
   webhookEvents          WebhookEvent[]
+  webhookEndpoints       WebhookEndpoint[]
+  webhookDeliveries      WebhookDelivery[]
   auditLogs              AuditLog[]
 
   @@map("organizations")
@@ -505,6 +514,57 @@ model WebhookEvent {
   @@unique([provider, externalEventId])
   @@index([organizationId, status, receivedAt(sort: Desc)])
   @@map("webhook_events")
+}
+
+model WebhookEndpoint {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId   String    @map("organization_id") @db.Uuid
+  name             String    @db.Text
+  url              String    @db.Text
+  subscribedEvents String[]  @map("subscribed_events")
+  secretCiphertext String    @map("secret_ciphertext") @db.Text
+  secretKeyVersion Int       @default(1) @map("secret_key_version")
+  secretPrefix     String    @map("secret_prefix") @db.Text
+  secretRotatedAt  DateTime? @map("secret_rotated_at") @db.Timestamptz(6)
+  isActive         Boolean   @default(true) @map("is_active")
+  deletedAt        DateTime? @map("deleted_at") @db.Timestamptz(6)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  deliveries   WebhookDelivery[]
+
+  @@unique([organizationId, id])
+  @@index([organizationId, isActive, deletedAt])
+  @@map("webhook_endpoints")
+}
+
+model WebhookDelivery {
+  id                String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId    String                @map("organization_id") @db.Uuid
+  webhookEndpointId String                @map("webhook_endpoint_id") @db.Uuid
+  eventId           String                @map("event_id") @db.Text
+  eventType         String                @map("event_type") @db.Text
+  idempotencyKey    String                @map("idempotency_key") @db.Text
+  payload           Json
+  status            WebhookDeliveryStatus @default(PENDING)
+  attempts          Int                   @default(0)
+  replayCount       Int                   @default(0) @map("replay_count")
+  httpStatus        Int?                  @map("http_status")
+  lastError         String?               @map("last_error") @db.Text
+  deliveredAt       DateTime?             @map("delivered_at") @db.Timestamptz(6)
+  lastReplayedAt    DateTime?             @map("last_replayed_at") @db.Timestamptz(6)
+  createdAt         DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  endpoint     WebhookEndpoint @relation(fields: [organizationId, webhookEndpointId], references: [organizationId, id], onDelete: NoAction)
+
+  @@unique([organizationId, idempotencyKey])
+  @@unique([organizationId, webhookEndpointId, eventId])
+  @@index([organizationId, status, createdAt(sort: Desc)])
+  @@index([organizationId, webhookEndpointId, createdAt(sort: Desc)])
+  @@map("webhook_deliveries")
 }
 
 // =============================================================================

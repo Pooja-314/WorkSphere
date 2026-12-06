@@ -8,6 +8,12 @@ import { OutboxRelay } from './outbox/outbox.relay.js';
 import { createDomainEventWorker, DomainEventProcessor } from './consumers/domainEvent.consumer.js';
 import { createWorkerMailer } from './workflows/workflow.mailer.js';
 import { createWorkflowWorker, WorkflowProcessor } from './workflows/workflow.processor.js';
+import {
+  createWebhookWorker,
+  resolveWorkerWebhookKeyring,
+  WebhookProcessor,
+} from './webhooks/webhook.processor.js';
+import { OverdueTaskScanner } from './webhooks/overdue.scanner.js';
 
 dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
 
@@ -54,6 +60,34 @@ async function main(): Promise<void> {
     logger,
   });
 
+  const webhookKeyring = resolveWorkerWebhookKeyring(env);
+  const webhookProcessor = new WebhookProcessor(
+    db,
+    queues,
+    {
+      keyring: webhookKeyring,
+      timeoutMs: env.WEBHOOK_DELIVERY_TIMEOUT_MS,
+      maxAttempts: env.WEBHOOK_MAX_ATTEMPTS,
+      backoffBaseMs: env.WEBHOOK_BACKOFF_BASE_MS,
+    },
+    logger,
+  );
+  const webhookWorker = createWebhookWorker({
+    redisUrl: env.REDIS_URL,
+    queuePrefix: env.BULLMQ_QUEUE_PREFIX,
+    processor: webhookProcessor,
+    logger,
+  });
+
+  const overdueScanner = new OverdueTaskScanner(
+    db,
+    {
+      intervalMs: env.OVERDUE_SCAN_INTERVAL_MS,
+      orgLimit: env.OVERDUE_SCAN_ORG_LIMIT,
+    },
+    logger,
+  );
+
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
     if (shuttingDown) {
@@ -62,8 +96,10 @@ async function main(): Promise<void> {
     shuttingDown = true;
     logger.info({ signal }, 'Shutting down WorkSphere worker gracefully');
     try {
+      await overdueScanner.stop();
       await consumer.close();
       await workflowWorker.close();
+      await webhookWorker.close();
       await relay.stop();
       await queues.close();
       await db.close();
@@ -79,6 +115,7 @@ async function main(): Promise<void> {
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
   relay.start();
+  overdueScanner.start();
   logger.info(
     {
       pollIntervalMs: env.OUTBOX_POLL_INTERVAL_MS,

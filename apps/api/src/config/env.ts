@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseWebhookEncryptionKeyring } from '../lib/webhookCrypto.js';
 
 const FORBIDDEN_RUNTIME_DB_USERS = new Set([
   'worksphere_bootstrap',
@@ -199,6 +200,9 @@ const envSchema = z
     RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(60_000),
     RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().min(1).default(100),
     AUTH_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().min(1).default(20),
+
+    WEBHOOK_ENCRYPTION_KEYS: z.string().optional(),
+    WEBHOOK_ENCRYPTION_ACTIVE_KEY_VERSION: z.coerce.number().int().min(1).default(1),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === 'production' && !data.COOKIE_SECURE) {
@@ -207,6 +211,28 @@ const envSchema = z
         path: ['COOKIE_SECURE'],
         message: 'COOKIE_SECURE must be true when NODE_ENV=production',
       });
+    }
+    if (data.NODE_ENV === 'production' && !data.WEBHOOK_ENCRYPTION_KEYS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['WEBHOOK_ENCRYPTION_KEYS'],
+        message: 'WEBHOOK_ENCRYPTION_KEYS is required when NODE_ENV=production',
+      });
+    }
+    if (data.WEBHOOK_ENCRYPTION_KEYS) {
+      try {
+        parseWebhookEncryptionKeyring(
+          data.WEBHOOK_ENCRYPTION_KEYS,
+          data.WEBHOOK_ENCRYPTION_ACTIVE_KEY_VERSION,
+          { allowPlaceholders: data.NODE_ENV !== 'production' },
+        );
+      } catch (err) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['WEBHOOK_ENCRYPTION_KEYS'],
+          message: err instanceof Error ? err.message : 'Invalid WEBHOOK_ENCRYPTION_KEYS',
+        });
+      }
     }
   });
 

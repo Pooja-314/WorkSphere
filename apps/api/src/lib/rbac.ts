@@ -17,6 +17,8 @@ export type OrgPermission =
   | 'task:write'
   | 'workflow:read'
   | 'workflow:write'
+  | 'webhook:read'
+  | 'webhook:write'
   | 'audit:read';
 
 export type PlatformPermission = 'platform_audit:read' | 'platform:admin';
@@ -43,6 +45,8 @@ const ORG_ROLE_PERMISSIONS: Readonly<Record<OrganizationRole, ReadonlySet<OrgPer
     'task:write',
     'workflow:read',
     'workflow:write',
+    'webhook:read',
+    'webhook:write',
     'audit:read',
   ]),
   PROJECT_MANAGER: new Set<OrgPermission>([
@@ -57,6 +61,8 @@ const ORG_ROLE_PERMISSIONS: Readonly<Record<OrganizationRole, ReadonlySet<OrgPer
     'task:write',
     'workflow:read',
     'workflow:write',
+    'webhook:read',
+    'webhook:write',
   ]),
   TEAM_MEMBER: new Set<OrgPermission>([
     'org:read',
@@ -75,6 +81,7 @@ const ORG_ROLE_PERMISSIONS: Readonly<Record<OrganizationRole, ReadonlySet<OrgPer
     'project:read',
     'task:read',
     'workflow:read',
+    'webhook:read',
     'audit:read',
   ]),
 };

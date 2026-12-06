@@ -26,6 +26,19 @@ export class WorkerDbClient {
   }
 
   /**
+   * Calls the audited SECURITY DEFINER discovery function owned by
+   * `worksphere_auth_definer` to retrieve ONLY distinct organization UUIDs
+   * that currently have overdue non-DONE tasks.
+   */
+  public async listOverdueTaskOrgIds(limit: number): Promise<string[]> {
+    const result = await this.pool.query<{ organization_id: string }>(
+      `SELECT organization_id FROM private.tasks_list_overdue_org_ids($1)`,
+      [limit],
+    );
+    return result.rows.map((r) => r.organization_id);
+  }
+
+  /**
    * Executes a callback inside a PostgreSQL transaction with transaction-local
    * `app.current_org_id` set via `set_config(..., true)` so FORCE RLS isolates
    * every read and write strictly to the target tenant.

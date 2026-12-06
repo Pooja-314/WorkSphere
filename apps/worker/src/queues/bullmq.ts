@@ -6,8 +6,21 @@ export const QUEUE_NAMES = {
   DOMAIN_EVENTS: 'domain-events',
   NOTIFICATIONS: 'notifications',
   WORKFLOWS: 'workflows',
+  WEBHOOKS: 'webhooks',
   DEAD_LETTER: 'dead-letter',
 } as const;
+
+export type WebhookQueueJobPayload =
+  | {
+      kind: 'event-fanout';
+      event: OutboxJobPayload;
+    }
+  | {
+      kind: 'deliver';
+      organizationId: string;
+      deliveryId: string;
+      replayCount?: number;
+    };
 
 export interface OutboxJobPayload {
   outboxEventId: string;
@@ -80,6 +93,13 @@ export const DEFAULT_JOB_OPTIONS: JobsOptions = {
 export interface OutboxQueuePublisher {
   publishDomainEvent(event: OutboxJobPayload): Promise<string>;
   publishWorkflowEvent?(event: OutboxJobPayload): Promise<string>;
+  publishWebhookDelivery?(params: {
+    organizationId: string;
+    deliveryId: string;
+    replayCount?: number;
+    maxAttempts?: number;
+    backoffBaseMs?: number;
+  }): Promise<string>;
   publishDeadLetter(event: DeadLetterJobPayload): Promise<string>;
 }
 
@@ -87,6 +107,7 @@ export interface WorkerQueues extends OutboxQueuePublisher {
   readonly domainEvents: Queue<OutboxJobPayload>;
   readonly notifications: Queue<OutboxJobPayload>;
   readonly workflows: Queue<OutboxJobPayload>;
+  readonly webhooks: Queue<WebhookQueueJobPayload>;
   readonly deadLetter: Queue<DeadLetterJobPayload>;
   ping(): Promise<string>;
   close(): Promise<void>;
@@ -115,6 +136,11 @@ export function createWorkerQueues(redisUrl: string, prefix: string): WorkerQueu
     prefix,
     defaultJobOptions: DEFAULT_JOB_OPTIONS,
   });
+  const webhooks = new Queue<WebhookQueueJobPayload>(QUEUE_NAMES.WEBHOOKS, {
+    connection,
+    prefix,
+    defaultJobOptions: DEFAULT_JOB_OPTIONS,
+  });
   const deadLetter = new Queue<DeadLetterJobPayload>(QUEUE_NAMES.DEAD_LETTER, {
     connection,
     prefix,
@@ -129,9 +155,31 @@ export function createWorkerQueues(redisUrl: string, prefix: string): WorkerQueu
     domainEvents,
     notifications,
     workflows,
+    webhooks,
     deadLetter,
 
     async publishDomainEvent(event: OutboxJobPayload): Promise<string> {
+      if (event.eventType === 'webhook.delivery_replayed') {
+        const deliveryId =
+          typeof event.payload.deliveryId === 'string'
+            ? event.payload.deliveryId
+            : event.aggregateId;
+        const replayCount =
+          typeof event.payload.replayCount === 'number' ? event.payload.replayCount : 1;
+        const jobId = deriveDeterministicJobId(event.idempotencyKey, 'wh_replay');
+        const job = await webhooks.add(
+          'webhook.delivery_replayed',
+          {
+            kind: 'deliver',
+            organizationId: event.organizationId,
+            deliveryId,
+            replayCount,
+          },
+          { jobId },
+        );
+        return job.id ?? jobId;
+      }
+
       const jobId = deriveDeterministicJobId(event.idempotencyKey, 'outbox');
       const job = await domainEvents.add(event.eventType, event, { jobId });
       if (
@@ -142,6 +190,12 @@ export function createWorkerQueues(redisUrl: string, prefix: string): WorkerQueu
         const wfJobId = deriveDeterministicJobId(event.idempotencyKey, 'wf');
         await workflows.add(event.eventType, event, { jobId: wfJobId });
       }
+      const whJobId = deriveDeterministicJobId(event.idempotencyKey, 'wh_evt');
+      await webhooks.add(
+        `fanout:${event.eventType}`,
+        { kind: 'event-fanout', event },
+        { jobId: whJobId },
+      );
       return job.id ?? jobId;
     },
 
@@ -149,6 +203,35 @@ export function createWorkerQueues(redisUrl: string, prefix: string): WorkerQueu
       const wfJobId = deriveDeterministicJobId(event.idempotencyKey, 'wf');
       const job = await workflows.add(event.eventType, event, { jobId: wfJobId });
       return job.id ?? wfJobId;
+    },
+
+    async publishWebhookDelivery(params: {
+      organizationId: string;
+      deliveryId: string;
+      replayCount?: number;
+      maxAttempts?: number;
+      backoffBaseMs?: number;
+    }): Promise<string> {
+      const replaySuffix = params.replayCount ?? 0;
+      const jobId = deriveDeterministicJobId(`${params.deliveryId}:r${replaySuffix}`, 'wh_del');
+      const job = await webhooks.add(
+        'deliver-webhook',
+        {
+          kind: 'deliver',
+          organizationId: params.organizationId,
+          deliveryId: params.deliveryId,
+          replayCount: params.replayCount,
+        },
+        {
+          jobId,
+          attempts: params.maxAttempts ?? DEFAULT_JOB_OPTIONS.attempts,
+          backoff: {
+            type: 'exponential',
+            delay: params.backoffBaseMs ?? 2000,
+          },
+        },
+      );
+      return job.id ?? jobId;
     },
 
     async publishDeadLetter(event: DeadLetterJobPayload): Promise<string> {
@@ -169,6 +252,7 @@ export function createWorkerQueues(redisUrl: string, prefix: string): WorkerQueu
         domainEvents.close(),
         notifications.close(),
         workflows.close(),
+        webhooks.close(),
         deadLetter.close(),
         healthClient.quit(),
       ]);
