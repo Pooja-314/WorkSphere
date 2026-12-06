@@ -22,6 +22,7 @@ import { createTasksRouter } from '../tasks/task.routes.js';
 import { createCommentsRouter } from '../comments/comment.routes.js';
 import { createAttachmentsRouter } from '../attachments/attachment.routes.js';
 import { createNotificationsRouter } from '../notifications/notification.routes.js';
+import { createWorkflowsRouter } from '../workflows/workflow.routes.js';
 import {
   createOrganizationBodySchema,
   memberUserIdParamsSchema,
@@ -169,6 +170,9 @@ export function createOrganizationsRouter(
 
   // Tenant-scoped Notifications (Phase 4 Batch 4B)
   router.use('/:orgId/notifications', createNotificationsRouter(dbPools, env));
+
+  // Tenant-scoped Workflow Automation (Phase 4 Batch 4C)
+  router.use('/:orgId/workflows', createWorkflowsRouter(dbPools, env));
 
   return router;
 }

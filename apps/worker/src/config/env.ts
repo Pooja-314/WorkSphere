@@ -99,6 +99,11 @@ const workerEnvSchema = z.object({
     .max(64)
     .regex(/^[a-zA-Z0-9_-]+$/, 'BULLMQ_QUEUE_PREFIX must be alphanumeric/hyphen/underscore')
     .default('worksphere'),
+
+  EMAIL_PROVIDER: z.enum(['smtp', 'resend', 'memory']).default('smtp'),
+  SMTP_HOST: z.string().min(1).default('127.0.0.1'),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(1025),
+  EMAIL_FROM: z.string().email().default('noreply@worksphere.local'),
 });
 
 export type WorkerEnv = z.infer<typeof workerEnvSchema>;

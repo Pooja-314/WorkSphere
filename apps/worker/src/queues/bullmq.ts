@@ -79,6 +79,7 @@ export const DEFAULT_JOB_OPTIONS: JobsOptions = {
 
 export interface OutboxQueuePublisher {
   publishDomainEvent(event: OutboxJobPayload): Promise<string>;
+  publishWorkflowEvent?(event: OutboxJobPayload): Promise<string>;
   publishDeadLetter(event: DeadLetterJobPayload): Promise<string>;
 }
 
@@ -133,7 +134,21 @@ export function createWorkerQueues(redisUrl: string, prefix: string): WorkerQueu
     async publishDomainEvent(event: OutboxJobPayload): Promise<string> {
       const jobId = deriveDeterministicJobId(event.idempotencyKey, 'outbox');
       const job = await domainEvents.add(event.eventType, event, { jobId });
+      if (
+        event.eventType === 'task.created' ||
+        event.eventType === 'task.status_changed' ||
+        event.eventType === 'task.overdue'
+      ) {
+        const wfJobId = deriveDeterministicJobId(event.idempotencyKey, 'wf');
+        await workflows.add(event.eventType, event, { jobId: wfJobId });
+      }
       return job.id ?? jobId;
+    },
+
+    async publishWorkflowEvent(event: OutboxJobPayload): Promise<string> {
+      const wfJobId = deriveDeterministicJobId(event.idempotencyKey, 'wf');
+      const job = await workflows.add(event.eventType, event, { jobId: wfJobId });
+      return job.id ?? wfJobId;
     },
 
     async publishDeadLetter(event: DeadLetterJobPayload): Promise<string> {
