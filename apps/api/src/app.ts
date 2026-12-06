@@ -10,6 +10,7 @@ import { requestIdMiddleware } from './middleware/requestId.js';
 import { createRateLimiter } from './middleware/rateLimit.js';
 import { createErrorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { createHealthRouter } from './modules/health/health.routes.js';
+import { createAuthRouter } from './modules/auth/auth.routes.js';
 
 export interface CreateAppOptions {
   env: AppEnv;
@@ -78,6 +79,7 @@ export function createApp(options: CreateAppOptions): Express {
   });
 
   const apiV1Router = Router();
+  apiV1Router.use('/auth', createAuthRouter(dbPools, env));
   if (mountApiRoutes) {
     mountApiRoutes(apiV1Router);
   }
