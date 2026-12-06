@@ -1,0 +1,91 @@
+import express, { Router, type Express } from 'express';
+import helmet from 'helmet';
+import cors from 'cors';
+import cookieParser from 'cookie-parser';
+import type { Logger } from 'pino';
+import type { AppEnv } from './config/env.js';
+import type { DbPools } from './db/dbPools.js';
+import { ForbiddenError } from './lib/errors.js';
+import { requestIdMiddleware } from './middleware/requestId.js';
+import { createRateLimiter } from './middleware/rateLimit.js';
+import { createErrorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { createHealthRouter } from './modules/health/health.routes.js';
+
+export interface CreateAppOptions {
+  env: AppEnv;
+  dbPools: DbPools;
+  logger: Logger;
+  mountApiRoutes?: (apiV1Router: Router) => void;
+}
+
+export function createApp(options: CreateAppOptions): Express {
+  const { env, dbPools, logger, mountApiRoutes } = options;
+  const app = express();
+
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // 1. Correlation ID on every request and response
+  app.use(requestIdMiddleware);
+
+  // 2. HTTP security headers
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'none'"],
+          frameAncestors: ["'none'"],
+        },
+      },
+      crossOriginResourcePolicy: { policy: 'same-origin' },
+    }),
+  );
+
+  // 3. Strict origin allowlist CORS (no wildcard when credentials are enabled)
+  const allowedOrigins = new Set(env.CORS_ORIGINS);
+  app.use(
+    cors({
+      origin: (origin, callback) => {
+        // Allow non-browser / server-to-server requests with no Origin header
+        if (!origin) {
+          callback(null, true);
+          return;
+        }
+        if (allowedOrigins.has(origin)) {
+          callback(null, true);
+          return;
+        }
+        callback(new ForbiddenError('Origin not allowed by CORS policy', 'CORS_ORIGIN_DENIED'));
+      },
+      credentials: true,
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id'],
+      exposedHeaders: ['X-Request-Id'],
+    }),
+  );
+
+  // 4. Signed cookie & bounded JSON parsing
+  app.use(cookieParser(env.COOKIE_SECRET));
+  app.use(express.json({ limit: '1mb' }));
+
+  // 5. Health & readiness endpoints (unthrottled for local/orchestrator probes)
+  app.use('/', createHealthRouter(dbPools));
+
+  // 6. Rate-limited versioned API router
+  const apiRateLimiter = createRateLimiter({
+    windowMs: env.RATE_LIMIT_WINDOW_MS,
+    max: env.RATE_LIMIT_MAX_REQUESTS,
+  });
+
+  const apiV1Router = Router();
+  if (mountApiRoutes) {
+    mountApiRoutes(apiV1Router);
+  }
+  app.use('/api/v1', apiRateLimiter, apiV1Router);
+
+  // 7. 404 & centralized safe error handling
+  app.use(notFoundHandler);
+  app.use(createErrorHandler(logger));
+
+  return app;
+}
