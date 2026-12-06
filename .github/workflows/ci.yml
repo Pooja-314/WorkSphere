@@ -1,0 +1,281 @@
+name: WorkSphere CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+  pull_request:
+    branches:
+      - main
+      - 'feat/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node-quality:
+    name: Node Quality (Format, Lint, Typecheck, Build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate Prisma schema
+        run: npm run prisma:validate
+
+      - name: Check Prettier formatting
+        run: npm run format:check
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Build all Node workspaces
+        run: npm run build
+
+  node-tests:
+    name: Node Integration, Worker & DB RLS Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: worksphere
+          POSTGRES_USER: worksphere_bootstrap
+          POSTGRES_PASSWORD: ci_ephemeral_bootstrap_pw
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U worksphere_bootstrap -d worksphere"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install PostgreSQL client tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate ephemeral CI role passwords and secrets
+        run: |
+          ADMIN_PW="$(openssl rand -hex 24)"
+          APP_PW="$(openssl rand -hex 24)"
+          AUTH_PW="$(openssl rand -hex 24)"
+          AUDITOR_PW="$(openssl rand -hex 24)"
+          JWT_SECRET="$(openssl rand -hex 32)"
+          COOKIE_SECRET="$(openssl rand -hex 32)"
+          WEBHOOK_KEY="$(openssl rand -hex 32)"
+          SEED_PW="$(openssl rand -hex 16)"
+
+          {
+            echo "POSTGRES_DB=worksphere"
+            echo "POSTGRES_USER=worksphere_bootstrap"
+            echo "POSTGRES_BOOTSTRAP_USER=worksphere_bootstrap"
+            echo "POSTGRES_BOOTSTRAP_PASSWORD=ci_ephemeral_bootstrap_pw"
+            echo "POSTGRES_ADMIN_USER=worksphere_admin"
+            echo "POSTGRES_ADMIN_PASSWORD=${ADMIN_PW}"
+            echo "POSTGRES_APP_USER=worksphere_app"
+            echo "POSTGRES_APP_PASSWORD=${APP_PW}"
+            echo "POSTGRES_AUTHENTICATOR_USER=worksphere_authenticator"
+            echo "POSTGRES_AUTHENTICATOR_PASSWORD=${AUTH_PW}"
+            echo "POSTGRES_PLATFORM_AUDITOR_USER=worksphere_platform_auditor"
+            echo "POSTGRES_PLATFORM_AUDITOR_PASSWORD=${AUDITOR_PW}"
+            echo "DATABASE_URL=postgresql://worksphere_app:${APP_PW}@127.0.0.1:5432/worksphere?schema=public"
+            echo "DATABASE_MIGRATION_URL=postgresql://worksphere_admin:${ADMIN_PW}@127.0.0.1:5432/worksphere?schema=public"
+            echo "DATABASE_AUTH_URL=postgresql://worksphere_authenticator:${AUTH_PW}@127.0.0.1:5432/worksphere?schema=public"
+            echo "DATABASE_PLATFORM_AUDIT_URL=postgresql://worksphere_platform_auditor:${AUDITOR_PW}@127.0.0.1:5432/worksphere?schema=public"
+            echo "REDIS_URL=redis://127.0.0.1:6379"
+            echo "NODE_ENV=test"
+            echo "LOG_LEVEL=silent"
+            echo "CORS_ORIGINS=http://localhost:3000"
+            echo "JWT_ACCESS_SECRET=${JWT_SECRET}"
+            echo "COOKIE_SECRET=${COOKIE_SECRET}"
+            echo "COOKIE_DOMAIN=localhost"
+            echo "COOKIE_SECURE=false"
+            echo "EMAIL_PROVIDER=memory"
+            echo "WEBHOOK_ENCRYPTION_KEYS=1:${WEBHOOK_KEY}"
+            echo "WEBHOOK_ENCRYPTION_ACTIVE_KEY_VERSION=1"
+            echo "SEED_DEFAULT_PASSWORD=${SEED_PW}"
+          } >> "$GITHUB_ENV"
+
+          for secret in "$ADMIN_PW" "$APP_PW" "$AUTH_PW" "$AUDITOR_PW" "$JWT_SECRET" "$COOKIE_SECRET" "$WEBHOOK_KEY" "$SEED_PW"; do
+            echo "::add-mask::${secret}"
+          done
+
+      - name: Initialize 6-role PostgreSQL security architecture
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGPASSWORD: ${{ env.POSTGRES_BOOTSTRAP_PASSWORD }}
+        run: sh infra/docker/postgres/01-init-roles.sh
+
+      - name: Apply Prisma migrations (as worksphere_admin)
+        run: npx prisma migrate deploy
+
+      - name: Apply SECURITY DEFINER ownership and privilege assertions
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGPASSWORD: ${{ env.POSTGRES_BOOTSTRAP_PASSWORD }}
+        run: >-
+          psql -v ON_ERROR_STOP=1
+          --username "${POSTGRES_BOOTSTRAP_USER}"
+          --dbname "${POSTGRES_DB}"
+          -f infra/docker/postgres/02-apply-definer-ownership.sql
+
+      - name: Seed database fixtures
+        run: npm run db:seed
+
+      - name: Run PostgreSQL RLS & schema security tests
+        run: npm run test:db
+
+      - name: Run Worker tests
+        run: npm run test -w @worksphere/worker
+
+      - name: Run API integration tests
+        run: npm run test -w @worksphere/api
+
+  python-tests:
+    name: Python Processor & Analytics Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install Python packages and test tooling
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio httpx ruff
+          pip install -e packages/python-processor
+          pip install -e apps/analytics
+
+      - name: Run Ruff lint check
+        run: ruff check packages/python-processor apps/analytics
+
+      - name: Run python-processor test suite
+        run: pytest packages/python-processor/tests
+
+      - name: Run analytics FastAPI test suite
+        run: pytest apps/analytics/tests
+
+  security-scan:
+    name: Security Scan (Audit, Secret Patterns, Dockerfile Lint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Run npm dependency vulnerability audit (high/critical)
+        run: npm audit --audit-level=high
+
+      - name: Scan repository for accidental secret patterns
+        run: |
+          set -euo pipefail
+          PATTERNS='(-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|sk_live_[A-Za-z0-9]{20,})'
+          if grep -rnE --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=.next --exclude-dir=.venv "${PATTERNS}" .; then
+            echo "ERROR: Potential hardcoded secret detected!" >&2
+            exit 1
+          fi
+          echo "Secret pattern scan passed with zero findings."
+
+      - name: Lint Dockerfiles with Hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: apps/api/Dockerfile
+          failure-threshold: error
+
+      - name: Lint remaining Dockerfiles with Hadolint
+        run: |
+          for df in apps/worker/Dockerfile apps/analytics/Dockerfile apps/web/Dockerfile; do
+            echo "Validating ${df}..."
+            docker run --rm -i hadolint/hadolint:v2.12.0-alpine hadolint --failure-threshold error - < "${df}"
+          done
+
+  docker-build:
+    name: Build Multi-Stage Docker Images
+    runs-on: ubuntu-latest
+    needs:
+      - node-quality
+      - python-tests
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: api
+            dockerfile: apps/api/Dockerfile
+          - service: worker
+            dockerfile: apps/worker/Dockerfile
+          - service: analytics
+            dockerfile: apps/analytics/Dockerfile
+          - service: web
+            dockerfile: apps/web/Dockerfile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build ${{ matrix.service }} image with BuildKit cache
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: false
+          tags: worksphere/${{ matrix.service }}:ci-${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,scope=${{ matrix.service }},mode=max
