@@ -21,6 +21,7 @@ import { createProjectsRouter } from '../projects/project.routes.js';
 import { createTasksRouter } from '../tasks/task.routes.js';
 import { createCommentsRouter } from '../comments/comment.routes.js';
 import { createAttachmentsRouter } from '../attachments/attachment.routes.js';
+import { createNotificationsRouter } from '../notifications/notification.routes.js';
 import {
   createOrganizationBodySchema,
   memberUserIdParamsSchema,
@@ -165,6 +166,9 @@ export function createOrganizationsRouter(
   // Tenant-scoped Comments & Attachments (Phase 3 Batch 3C)
   router.use('/:orgId/comments', createCommentsRouter(dbPools, env));
   router.use('/:orgId/attachments', createAttachmentsRouter(dbPools, env, storage, logger));
+
+  // Tenant-scoped Notifications (Phase 4 Batch 4B)
+  router.use('/:orgId/notifications', createNotificationsRouter(dbPools, env));
 
   return router;
 }

@@ -5,6 +5,7 @@ import { createWorkerLogger } from './lib/logger.js';
 import { WorkerDbClient } from './db/workerDb.js';
 import { createWorkerQueues } from './queues/bullmq.js';
 import { OutboxRelay } from './outbox/outbox.relay.js';
+import { createDomainEventWorker, DomainEventProcessor } from './consumers/domainEvent.consumer.js';
 
 dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
 
@@ -32,6 +33,15 @@ async function main(): Promise<void> {
     logger,
   );
 
+  const processor = new DomainEventProcessor(db, logger);
+  const consumer = createDomainEventWorker({
+    redisUrl: env.REDIS_URL,
+    queuePrefix: env.BULLMQ_QUEUE_PREFIX,
+    processor,
+    dlqPublisher: queues,
+    logger,
+  });
+
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
     if (shuttingDown) {
@@ -40,6 +50,7 @@ async function main(): Promise<void> {
     shuttingDown = true;
     logger.info({ signal }, 'Shutting down WorkSphere worker gracefully');
     try {
+      await consumer.close();
       await relay.stop();
       await queues.close();
       await db.close();
