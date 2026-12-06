@@ -1,9 +1,13 @@
 import { Router } from 'express';
+import type { Logger } from 'pino';
 import type { AppEnv } from '../../config/env.js';
 import type { DbPools } from '../../db/dbPools.js';
+import type { ObjectStorage } from '../../lib/storage.js';
 import { createAuthenticateMiddleware } from '../../middleware/authenticate.js';
 import { createRequireTenantContextMiddleware } from '../../middleware/requireTenantContext.js';
 import { validateRequest } from '../../middleware/validate.js';
+import { createTaskCommentsRouter } from '../comments/comment.routes.js';
+import { createTaskAttachmentsRouter } from '../attachments/attachment.routes.js';
 import {
   createTaskBodySchema,
   listTaskActivitiesQuerySchema,
@@ -54,7 +58,12 @@ export function createProjectTasksRouter(dbPools: DbPools, env: AppEnv): Router 
  * Task-scoped routes mounted under:
  *   /api/v1/organizations/:orgId/tasks
  */
-export function createTasksRouter(dbPools: DbPools, env: AppEnv): Router {
+export function createTasksRouter(
+  dbPools: DbPools,
+  env: AppEnv,
+  storage?: ObjectStorage,
+  logger?: Logger,
+): Router {
   const router = Router({ mergeParams: true });
   const authenticate = createAuthenticateMiddleware(env.JWT_ACCESS_SECRET);
   const service = new TaskService(dbPools);
@@ -95,6 +104,12 @@ export function createTasksRouter(dbPools: DbPools, env: AppEnv): Router {
     validateRequest({ params: taskIdParamsSchema, query: listTaskActivitiesQuerySchema }),
     controller.listTaskActivities,
   );
+
+  // Task-scoped Comments & Attachments (Phase 3 Batch 3C)
+  router.use('/:taskId/comments', createTaskCommentsRouter(dbPools, env));
+  if (storage) {
+    router.use('/:taskId/attachments', createTaskAttachmentsRouter(dbPools, env, storage, logger));
+  }
 
   return router;
 }

@@ -7,6 +7,7 @@ import type { AppEnv } from './config/env.js';
 import type { DbPools } from './db/dbPools.js';
 import { ForbiddenError } from './lib/errors.js';
 import { createMailer, type Mailer } from './lib/mailer.js';
+import { createObjectStorage, type ObjectStorage } from './lib/storage.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { createRateLimiter } from './middleware/rateLimit.js';
 import { createErrorHandler, notFoundHandler } from './middleware/errorHandler.js';
@@ -21,12 +22,14 @@ export interface CreateAppOptions {
   dbPools: DbPools;
   logger: Logger;
   mailer?: Mailer;
+  storage?: ObjectStorage;
   mountApiRoutes?: (apiV1Router: Router) => void;
 }
 
 export function createApp(options: CreateAppOptions): Express {
   const { env, dbPools, logger, mountApiRoutes } = options;
   const mailer = options.mailer ?? createMailer(env);
+  const storage = options.storage ?? createObjectStorage(env);
   const app = express();
 
   app.disable('x-powered-by');
@@ -66,14 +69,21 @@ export function createApp(options: CreateAppOptions): Express {
       },
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id'],
-      exposedHeaders: ['X-Request-Id'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id', 'X-File-Name'],
+      exposedHeaders: ['X-Request-Id', 'Content-Disposition'],
     }),
   );
 
-  // 4. Signed cookie & bounded JSON parsing
+  // 4. Signed cookie & bounded JSON parsing (bypass JSON parser on raw binary attachment uploads)
   app.use(cookieParser(env.COOKIE_SECRET));
-  app.use(express.json({ limit: '1mb' }));
+  const jsonParser = express.json({ limit: '1mb' });
+  app.use((req, res, next) => {
+    if (req.method === 'POST' && req.path.endsWith('/attachments')) {
+      next();
+      return;
+    }
+    jsonParser(req, res, next);
+  });
 
   // 5. Health & readiness endpoints (unthrottled for local/orchestrator probes)
   app.use('/', createHealthRouter(dbPools));
@@ -86,7 +96,10 @@ export function createApp(options: CreateAppOptions): Express {
 
   const apiV1Router = Router();
   apiV1Router.use('/auth', createAuthRouter(dbPools, env));
-  apiV1Router.use('/organizations', createOrganizationsRouter(dbPools, env, mailer));
+  apiV1Router.use(
+    '/organizations',
+    createOrganizationsRouter(dbPools, env, mailer, storage, logger),
+  );
   apiV1Router.use('/invitations', createInvitationsPublicRouter(dbPools, env, mailer));
   apiV1Router.use('/platform', createPlatformAuditRouter(dbPools, env));
   if (mountApiRoutes) {

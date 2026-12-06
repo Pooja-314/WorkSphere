@@ -1,6 +1,8 @@
 import { Router } from 'express';
+import type { Logger } from 'pino';
 import type { AppEnv } from '../../config/env.js';
 import type { DbPools } from '../../db/dbPools.js';
+import type { ObjectStorage } from '../../lib/storage.js';
 import { createAuthenticateMiddleware } from '../../middleware/authenticate.js';
 import { createRequireTenantContextMiddleware } from '../../middleware/requireTenantContext.js';
 import { validateRequest } from '../../middleware/validate.js';
@@ -17,8 +19,14 @@ import {
 import { ProjectService } from './project.service.js';
 import { ProjectController } from './project.controller.js';
 import { createProjectTasksRouter } from '../tasks/task.routes.js';
+import { createProjectAttachmentsRouter } from '../attachments/attachment.routes.js';
 
-export function createProjectsRouter(dbPools: DbPools, env: AppEnv): Router {
+export function createProjectsRouter(
+  dbPools: DbPools,
+  env: AppEnv,
+  storage?: ObjectStorage,
+  logger?: Logger,
+): Router {
   const router = Router({ mergeParams: true });
   const authenticate = createAuthenticateMiddleware(env.JWT_ACCESS_SECRET);
   const service = new ProjectService(dbPools);
@@ -107,6 +115,14 @@ export function createProjectsRouter(dbPools: DbPools, env: AppEnv): Router {
 
   // Tasks CRUD (project-scoped, Phase 3 Batch 3B)
   router.use('/:projectId/tasks', createProjectTasksRouter(dbPools, env));
+
+  // Attachments listing (project-scoped, Phase 3 Batch 3C)
+  if (storage) {
+    router.use(
+      '/:projectId/attachments',
+      createProjectAttachmentsRouter(dbPools, env, storage, logger),
+    );
+  }
 
   return router;
 }

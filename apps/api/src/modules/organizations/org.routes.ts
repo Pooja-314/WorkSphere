@@ -1,7 +1,9 @@
 import { Router } from 'express';
+import type { Logger } from 'pino';
 import type { AppEnv } from '../../config/env.js';
 import type { DbPools } from '../../db/dbPools.js';
 import type { Mailer } from '../../lib/mailer.js';
+import type { ObjectStorage } from '../../lib/storage.js';
 import { createAuthenticateMiddleware } from '../../middleware/authenticate.js';
 import { createRequireTenantContextMiddleware } from '../../middleware/requireTenantContext.js';
 import { validateRequest } from '../../middleware/validate.js';
@@ -17,6 +19,8 @@ import { InvitationController } from '../invitations/invitation.controller.js';
 import { createTeamsRouter } from '../teams/team.routes.js';
 import { createProjectsRouter } from '../projects/project.routes.js';
 import { createTasksRouter } from '../tasks/task.routes.js';
+import { createCommentsRouter } from '../comments/comment.routes.js';
+import { createAttachmentsRouter } from '../attachments/attachment.routes.js';
 import {
   createOrganizationBodySchema,
   memberUserIdParamsSchema,
@@ -27,7 +31,13 @@ import {
 import { OrganizationService } from './org.service.js';
 import { OrganizationController } from './org.controller.js';
 
-export function createOrganizationsRouter(dbPools: DbPools, env: AppEnv, mailer: Mailer): Router {
+export function createOrganizationsRouter(
+  dbPools: DbPools,
+  env: AppEnv,
+  mailer: Mailer,
+  storage: ObjectStorage,
+  logger?: Logger,
+): Router {
   const router = Router();
   const authenticate = createAuthenticateMiddleware(env.JWT_ACCESS_SECRET);
   const service = new OrganizationService(dbPools);
@@ -147,10 +157,14 @@ export function createOrganizationsRouter(dbPools: DbPools, env: AppEnv, mailer:
 
   // Tenant-scoped Teams, Projects & Milestones (Phase 3 Batch 3A)
   router.use('/:orgId/teams', createTeamsRouter(dbPools, env));
-  router.use('/:orgId/projects', createProjectsRouter(dbPools, env));
+  router.use('/:orgId/projects', createProjectsRouter(dbPools, env, storage, logger));
 
   // Tenant-scoped Tasks, Subtasks & Activity Timeline (Phase 3 Batch 3B)
-  router.use('/:orgId/tasks', createTasksRouter(dbPools, env));
+  router.use('/:orgId/tasks', createTasksRouter(dbPools, env, storage, logger));
+
+  // Tenant-scoped Comments & Attachments (Phase 3 Batch 3C)
+  router.use('/:orgId/comments', createCommentsRouter(dbPools, env));
+  router.use('/:orgId/attachments', createAttachmentsRouter(dbPools, env, storage, logger));
 
   return router;
 }

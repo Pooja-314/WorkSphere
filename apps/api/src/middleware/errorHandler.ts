@@ -11,6 +11,24 @@ export function createErrorHandler(logger: Logger) {
   return (err: unknown, req: Request, res: Response, _next: NextFunction): void => {
     const requestId = req.requestId || 'unknown';
 
+    // Handle oversized request payload from express.json() / express.raw()
+    if (
+      typeof err === 'object' &&
+      err !== null &&
+      'type' in err &&
+      (err as { type?: unknown }).type === 'entity.too.large'
+    ) {
+      const payload: ApiErrorPayload = {
+        error: {
+          code: 'PAYLOAD_TOO_LARGE',
+          message: 'Request payload exceeds maximum allowed size',
+          requestId,
+        },
+      };
+      res.status(413).json(payload);
+      return;
+    }
+
     // Handle malformed JSON body from express.json()
     if (
       err instanceof SyntaxError &&

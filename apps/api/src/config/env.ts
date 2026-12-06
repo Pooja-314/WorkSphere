@@ -180,6 +180,22 @@ const envSchema = z
     SMTP_PASS: z.string().default(''),
     EMAIL_FROM: z.string().email().default('noreply@worksphere.local'),
 
+    STORAGE_ENDPOINT: z.string().url().default('http://127.0.0.1:9000'),
+    STORAGE_REGION: z.string().min(1).default('us-east-1'),
+    STORAGE_BUCKET: z.string().min(1).default('worksphere-attachments'),
+    STORAGE_ACCESS_KEY: z.string().default(''),
+    STORAGE_SECRET_KEY: z.string().default(''),
+    STORAGE_FORCE_PATH_STYLE: z
+      .enum(['true', 'false'])
+      .default('true')
+      .transform((val) => val === 'true'),
+    ATTACHMENT_MAX_BYTES: z.coerce
+      .number()
+      .int()
+      .min(1024)
+      .max(50 * 1024 * 1024)
+      .default(10 * 1024 * 1024),
+
     RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(60_000),
     RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().min(1).default(100),
     AUTH_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().min(1).default(20),

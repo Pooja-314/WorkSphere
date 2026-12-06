@@ -113,3 +113,51 @@ Every committed task mutation inserts an outbox event into `public.outbox_events
 
 - Every event is inserted with `status = 'PENDING'`, `attempts = 0`, and `correlation_id = req.requestId`.
 - Because `version` increments strictly monotonically under atomic compare-and-swap, each committed state transition produces a globally unique, deterministic, replay-safe `idempotency_key` ready for the Phase 4 BullMQ outbox publisher.
+
+## 7. Comments & Author Restrictions (Phase 3 Batch 3C)
+
+| Method   | Path                                                  | Permission   | Rules                                                                                                               |
+| -------- | ----------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `POST`   | `/api/v1/organizations/:orgId/tasks/:taskId/comments` | `task:write` | Creates comment authored by `req.tenant.userId`; writes `COMMENT_ADDED` activity and `comment.created` outbox event |
+| `GET`    | `/api/v1/organizations/:orgId/tasks/:taskId/comments` | `task:read`  | Paginated (`limit`/`offset`), ordered `created_at ASC, id ASC`                                                      |
+| `PATCH`  | `/api/v1/organizations/:orgId/comments/:commentId`    | `task:write` | Strictly **author-only** (`403 COMMENT_AUTHOR_REQUIRED` for all other users, including `OWNER`/`PROJECT_MANAGER`)   |
+| `DELETE` | `/api/v1/organizations/:orgId/comments/:commentId`    | `task:write` | Allowed for **author**, `OWNER`, or `PROJECT_MANAGER` (`403 COMMENT_DELETE_FORBIDDEN` otherwise)                    |
+
+All comment mutations and their corresponding `public.task_activities` (`COMMENT_ADDED`, `COMMENT_UPDATED`, `COMMENT_DELETED`) and `public.outbox_events` (`comment.created`, `comment.updated`, `comment.deleted`) records commit atomically inside the same `withTenantTx`.
+
+## 8. Attachments, Local MinIO & Storage Reliability (Phase 3 Batch 3C)
+
+### Endpoints
+
+| Method   | Path                                                              | Permission   | Purpose                                                                                                                               |
+| -------- | ----------------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST`   | `/api/v1/organizations/:orgId/tasks/:taskId/attachments`          | `task:write` | Raw binary upload (`Content-Type` + `X-File-Name` header; bounded by `ATTACHMENT_MAX_BYTES`)                                          |
+| `GET`    | `/api/v1/organizations/:orgId/tasks/:taskId/attachments`          | `task:read`  | Paginated task attachment metadata (omits internal storage key/bucket)                                                                |
+| `GET`    | `/api/v1/organizations/:orgId/projects/:projectId/attachments`    | `task:read`  | Paginated project attachment metadata across project tasks                                                                            |
+| `GET`    | `/api/v1/organizations/:orgId/attachments/:attachmentId`          | `task:read`  | Safe attachment metadata                                                                                                              |
+| `GET`    | `/api/v1/organizations/:orgId/attachments/:attachmentId/download` | `task:read`  | Authorized binary download (`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`) |
+| `DELETE` | `/api/v1/organizations/:orgId/attachments/:attachmentId`          | `task:write` | Allowed for uploader, `OWNER`, or `PROJECT_MANAGER` (`403 ATTACHMENT_DELETE_FORBIDDEN` otherwise)                                     |
+
+### Validation & Security Controls
+
+- **Zero-dependency MinIO S3 client (`apps/api/src/lib/storage.ts`)**: Signs S3 path-style requests with AWS Signature Version 4 (`AWS4-HMAC-SHA256`) using Node.js built-in `crypto` and `fetch`.
+- **MIME allowlist + magic-byte verification**: Accepts only `application/pdf`, `image/png`, `image/jpeg`, `image/webp`, `text/plain`, `text/csv`, `application/json`, `.docx`, and `.xlsx`, verifying file headers/signatures (`%PDF-`, PNG, JPEG, WebP, OOXML `PK\x03\x04`, valid UTF-8 JSON/no NUL bytes) to block disguised executables (`400 MIME_SIGNATURE_MISMATCH`).
+- **Size enforcement**: Enforces `1 <= sizeBytes <= ATTACHMENT_MAX_BYTES` (default `10 MiB`, returning `413 PAYLOAD_TOO_LARGE` when exceeded).
+- **Cryptographically random storage keys**: Keys follow `org/<organizationId>/tasks/<taskId>/<uuid>-<16-random-bytes-hex>`. User-supplied filenames are sanitized solely for display and `Content-Disposition`, never used as storage paths.
+- **Zero credential/bucket leakage**: `AttachmentDto`, error payloads, and activity/outbox metadata never expose `storageKey`, bucket names, endpoints, or storage keys.
+
+### Explicit Attachment Lifecycle & Failure Handling
+
+Because PostgreSQL and MinIO do not share a two-phase commit:
+
+1. **Pre-flight check**: RBAC, MIME/magic-byte/size validation, and task existence in `organizationId` are verified before writing bytes to MinIO.
+2. **Pending upload**: Bytes are uploaded to MinIO under a random key. Until PostgreSQL commits, no row exists in `public.attachments`, so partially completed or uncommitted objects are completely inaccessible via the API. If MinIO fails, `503 SERVICE_UNAVAILABLE` is returned with zero database writes.
+3. **Atomic metadata finalization + compensating rollback**: A single `withTenantTx` inserts `public.attachments`, `ATTACHMENT_ADDED` in `public.task_activities`, and `attachment.uploaded` in `public.outbox_events`. If the database transaction fails for any reason, a compensating `storage.deleteObject(storageKey)` immediately removes the pending object from MinIO.
+4. **Safe deletion**: A single `withTenantTx` deletes the `public.attachments` row, writes `ATTACHMENT_DELETED` activity, and writes `attachment.deleted` to `public.outbox_events`. Only after PostgreSQL commits does the service delete the object from MinIO (preventing dangling metadata or broken downloads).
+5. **Orphan reconciliation (`AttachmentService.cleanupOrphanedObjects`)**: Compares MinIO objects under `org/<organizationId>/` against active `public.attachments.storage_key` rows and deletes unreferenced objects older than the configurable grace window (`minAgeMs`, default 5 minutes).
+
+### Local Development (MinIO)
+
+1. Start local infrastructure: `docker compose -f infra/docker/docker-compose.local.yml up -d`
+2. Ensure `.env` defines `STORAGE_ENDPOINT=http://127.0.0.1:9000`, `STORAGE_REGION=us-east-1`, `STORAGE_BUCKET=worksphere-attachments`, `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY`, and `STORAGE_FORCE_PATH_STYLE=true`.
+3. The API automatically initializes `STORAGE_BUCKET` on first upload/list if it does not yet exist. The MinIO web console is available locally at `http://127.0.0.1:9001`.
