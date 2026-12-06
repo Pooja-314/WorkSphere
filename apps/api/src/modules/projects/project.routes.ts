@@ -16,6 +16,7 @@ import {
 } from './project.schemas.js';
 import { ProjectService } from './project.service.js';
 import { ProjectController } from './project.controller.js';
+import { createProjectTasksRouter } from '../tasks/task.routes.js';
 
 export function createProjectsRouter(dbPools: DbPools, env: AppEnv): Router {
   const router = Router({ mergeParams: true });
@@ -103,6 +104,9 @@ export function createProjectsRouter(dbPools: DbPools, env: AppEnv): Router {
     validateRequest({ params: milestoneIdParamsSchema }),
     controller.deleteMilestone,
   );
+
+  // Tasks CRUD (project-scoped, Phase 3 Batch 3B)
+  router.use('/:projectId/tasks', createProjectTasksRouter(dbPools, env));
 
   return router;
 }
