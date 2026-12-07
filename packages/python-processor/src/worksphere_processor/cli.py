@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from worksphere_processor.metrics import process_stream_to_report
@@ -20,14 +20,17 @@ def _parse_reference_time(raw: str | None) -> datetime | None:
         cleaned = cleaned[:-1] + "+00:00"
     dt = datetime.fromisoformat(cleaned)
     if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m worksphere_processor.cli",
-        description="Stream-process WorkSphere task-activity CSV or JSONL exports with bounded memory.",
+        description=(
+            "Stream-process WorkSphere task-activity CSV or JSONL exports "
+            "with bounded memory."
+        ),
     )
     parser.add_argument(
         "--input",

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from app.config import AnalyticsSettings, load_settings
 from app.main import create_app
 
-TEST_TOKEN = "test-analytics-service-secret-token-9f8e7d6c"
+TEST_TOKEN = "test-analytics-service-secret-token-9f8e7d6c"  # noqa: S105
 AUTH_HEADERS = {"Authorization": f"Bearer {TEST_TOKEN}"}
 ALT_AUTH_HEADERS = {"X-Service-Token": TEST_TOKEN}
 
@@ -503,5 +503,13 @@ def test_metrics_endpoint_requires_auth_and_returns_bounded_shape(client: TestCl
 
     serialized = metrics_resp.text.lower()
     assert TEST_TOKEN.lower() not in serialized
-    for sensitive in ("password", "secret", "token", "authorization", "database", "organization_id"):
+    sensitive_keys = (
+        "password",
+        "secret",
+        "token",
+        "authorization",
+        "database",
+        "organization_id",
+    )
+    for sensitive in sensitive_keys:
         assert sensitive not in serialized

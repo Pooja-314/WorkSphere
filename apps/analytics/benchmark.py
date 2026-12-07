@@ -13,10 +13,11 @@ import math
 import statistics
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from uuid import UUID
 
 # Ensure `app` package is importable when executed from the repository root
@@ -44,10 +45,10 @@ from app.schemas import (  # noqa: E402
     WorkloadRequest,
 )
 
-BENCHMARK_TOKEN = "benchmark-local-service-token"
+BENCHMARK_TOKEN = "benchmark-local-service-token"  # noqa: S105
 ORG_ID = UUID("11111111-1111-4111-8111-111111111111")
 PROJECT_ID = UUID("22222222-2222-4222-8222-222222222222")
-REFERENCE_TIME = datetime(2026, 3, 15, 12, 0, 0, tzinfo=timezone.utc)
+REFERENCE_TIME = datetime(2026, 3, 15, 12, 0, 0, tzinfo=UTC)
 
 
 @dataclass(slots=True)
@@ -80,7 +81,7 @@ def _percentile(sorted_values: list[float], pct: float) -> float:
 
 def generate_synthetic_tasks(num_tasks: int = 1_000) -> list[dict[str, Any]]:
     """Deterministically generate ``num_tasks`` JSON-serializable TaskSnapshot dicts."""
-    base_time = datetime(2026, 2, 1, 8, 0, 0, tzinfo=timezone.utc)
+    base_time = datetime(2026, 2, 1, 8, 0, 0, tzinfo=UTC)
     assignees = [f"33333333-3333-4333-8333-{i:012d}" for i in range(1, 21)]
     priorities = (
         TaskPriority.LOW.value,
@@ -307,7 +308,10 @@ def main() -> int:
         "--mode",
         choices=("testclient", "direct"),
         default="testclient",
-        help="Execution mode: 'testclient' (FastAPI TestClient, default) or 'direct' (in-process Pydantic+engine).",
+        help=(
+            "Execution mode: 'testclient' (FastAPI TestClient, default) "
+            "or 'direct' (in-process Pydantic+engine)."
+        ),
     )
     args = parser.parse_args()
 

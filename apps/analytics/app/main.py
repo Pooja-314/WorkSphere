@@ -7,7 +7,7 @@ import logging
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Request, status
@@ -43,7 +43,7 @@ class _MetricsCollector:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._started_at = datetime.now(timezone.utc).isoformat()
+        self._started_at = datetime.now(UTC).isoformat()
         self._started_monotonic = time.monotonic()
         self._requests_total = 0
         self._status_classes: dict[str, int] = {

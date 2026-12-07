@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from app.schemas import (
@@ -30,6 +30,8 @@ try:
     from worksphere_processor.models import (
         TaskActivityRecord,
         TaskEventType,
+    )
+    from worksphere_processor.models import (
         TaskStatus as ProcessorTaskStatus,
     )
 
@@ -43,10 +45,10 @@ HIGH_PRIORITIES: frozenset[TaskPriority] = frozenset({TaskPriority.HIGH, TaskPri
 
 def _resolve_reference_time(reference_time: datetime | None) -> datetime:
     if reference_time is None:
-        return datetime.now(timezone.utc)
+        return datetime.now(UTC)
     if reference_time.tzinfo is None:
-        return reference_time.replace(tzinfo=timezone.utc)
-    return reference_time.astimezone(timezone.utc)
+        return reference_time.replace(tzinfo=UTC)
+    return reference_time.astimezone(UTC)
 
 
 def _is_overdue(task: TaskSnapshot, reference_time: datetime) -> bool:

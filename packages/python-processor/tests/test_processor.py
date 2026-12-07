@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from worksphere_processor.benchmark import run_benchmark
@@ -19,7 +19,7 @@ from worksphere_processor.reader import (
 from worksphere_processor.writer import write_report_csv, write_report_json
 
 SAMPLE_CSV = Path(__file__).resolve().parents[1] / "samples" / "sample_activities.csv"
-REF_TIME = datetime(2026, 3, 5, 12, 0, 0, tzinfo=timezone.utc)
+REF_TIME = datetime(2026, 3, 5, 12, 0, 0, tzinfo=UTC)
 
 
 def test_csv_streaming_and_metrics_accuracy() -> None:

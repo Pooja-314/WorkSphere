@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from worksphere_processor.models import (
@@ -32,7 +32,11 @@ class _MetricBucket:
     total_events: int = 0
     status_transition_counts: dict[str, int] = field(default_factory=lambda: defaultdict(int))
 
-    def to_metrics(self, organization_id: str, assignee_id: str | None = None) -> ProductivityMetrics:
+    def to_metrics(
+        self,
+        organization_id: str,
+        assignee_id: str | None = None,
+    ) -> ProductivityMetrics:
         completion_rate = (
             round(self.tasks_completed / self.tasks_created, 4)
             if self.tasks_created > 0
@@ -85,11 +89,11 @@ class StreamingMetricsAggregator:
         max_open_task_cache: int = 100_000,
     ) -> None:
         if reference_time is None:
-            self.reference_time = datetime.now(timezone.utc)
+            self.reference_time = datetime.now(UTC)
         elif reference_time.tzinfo is None:
-            self.reference_time = reference_time.replace(tzinfo=timezone.utc)
+            self.reference_time = reference_time.replace(tzinfo=UTC)
         else:
-            self.reference_time = reference_time.astimezone(timezone.utc)
+            self.reference_time = reference_time.astimezone(UTC)
 
         self.organization_filter = organization_filter
         self.max_open_task_cache = max_open_task_cache
@@ -117,7 +121,10 @@ class StreamingMetricsAggregator:
 
     def consume(self, record: TaskActivityRecord) -> None:
         """Process a single TaskActivityRecord in O(1) amortized time."""
-        if self.organization_filter is not None and record.organization_id != self.organization_filter:
+        if (
+            self.organization_filter is not None
+            and record.organization_id != self.organization_filter
+        ):
             return
 
         org_id = record.organization_id
@@ -251,7 +258,7 @@ class StreamingMetricsAggregator:
         ]
 
         return ProcessingReport(
-            generated_at=datetime.now(timezone.utc),
+            generated_at=datetime.now(UTC),
             reference_time=self.reference_time,
             stats=stats if stats is not None else ProcessingStats(),
             organization_metrics=org_metrics,

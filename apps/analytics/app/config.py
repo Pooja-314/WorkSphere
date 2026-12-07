@@ -5,7 +5,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-DEV_DEFAULT_SERVICE_TOKEN = "dev-local-analytics-service-token-change-in-prod"
+# Non-secret dev-only default; load_settings() rejects this value when NODE_ENV=production.
+DEV_DEFAULT_SERVICE_TOKEN = "dev-local-analytics-service-token-change-in-prod"  # noqa: S105
 VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 
 

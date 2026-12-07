@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from enum import Enum
+from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
-class TaskEventType(str, Enum):
+class TaskEventType(StrEnum):
     """Canonical lifecycle event types emitted for WorkSphere tasks."""
 
     CREATED = "created"
@@ -19,7 +19,7 @@ class TaskEventType(str, Enum):
     ASSIGNED = "assigned"
 
 
-class TaskStatus(str, Enum):
+class TaskStatus(StrEnum):
     """Canonical WorkSphere task statuses."""
 
     TODO = "TODO"
@@ -61,8 +61,8 @@ def _parse_utc_datetime(value: Any) -> datetime | None:
         raise ValueError(f"Invalid datetime value: {value!r}")
 
     if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 class TaskActivityRecord(BaseModel):

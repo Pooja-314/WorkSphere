@@ -66,7 +66,9 @@ def _iter_csv_report_rows(report: ProcessingReport) -> Iterator[dict[str, object
             "tasks_created": org.tasks_created,
             "tasks_completed": org.tasks_completed,
             "completion_rate": org.completion_rate,
-            "avg_cycle_time_hours": "" if org.avg_cycle_time_hours is None else org.avg_cycle_time_hours,
+            "avg_cycle_time_hours": (
+                "" if org.avg_cycle_time_hours is None else org.avg_cycle_time_hours
+            ),
             "total_events": org.total_events,
             "status_transition_counts": json.dumps(org.status_transition_counts, sort_keys=True),
             "current_status": "",

@@ -10,7 +10,7 @@ import tempfile
 import time
 import tracemalloc
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from worksphere_processor.metrics import process_stream_to_report
@@ -34,7 +34,7 @@ class BenchmarkResult:
 
 def generate_synthetic_csv(destination: Path, num_rows: int = 50_000) -> int:
     """Stream-generate a synthetic CSV export of task-activity events."""
-    base_time = datetime(2026, 1, 1, 8, 0, 0, tzinfo=timezone.utc)
+    base_time = datetime(2026, 1, 1, 8, 0, 0, tzinfo=UTC)
     orgs = [f"org-{i:02d}" for i in range(1, 6)]
     projects = [f"proj-{i:02d}" for i in range(1, 11)]
     assignees = [f"user-{i:03d}" for i in range(1, 51)]
@@ -128,7 +128,7 @@ def generate_synthetic_csv(destination: Path, num_rows: int = 50_000) -> int:
 
 def run_benchmark(num_rows: int = 50_000) -> BenchmarkResult:
     """Generate ``num_rows`` synthetic events to a temp file and stream-process with tracemalloc."""
-    reference_time = datetime(2026, 6, 1, 0, 0, 0, tzinfo=timezone.utc)
+    reference_time = datetime(2026, 6, 1, 0, 0, 0, tzinfo=UTC)
 
     with tempfile.TemporaryDirectory(prefix="worksphere_bench_") as tmp_dir:
         csv_path = Path(tmp_dir) / f"synthetic_{num_rows}.csv"

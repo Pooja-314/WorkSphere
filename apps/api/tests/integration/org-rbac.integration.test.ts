@@ -303,10 +303,17 @@ describe('Phase 2C — Live PostgreSQL RBAC, Tenant Isolation, Organizations & M
       ]);
 
       const statuses = [r1.status, r2.status].sort((a, b) => a - b);
-      expect(statuses).toEqual([200, 409]);
+      // Either both enter the DB lock concurrently ([200, 409] LAST_OWNER_PROTECTED)
+      // or the winning owner commits before the second passes live DB RBAC ([200, 403] INSUFFICIENT_PERMISSIONS).
+      expect(statuses[0]).toBe(200);
+      expect([403, 409]).toContain(statuses[1]);
 
-      const rejected = r1.status === 409 ? r1 : r2;
-      expect(rejected.body.error.code).toBe('LAST_OWNER_PROTECTED');
+      const rejected = r1.status === 200 ? r2 : r1;
+      if (rejected.status === 409) {
+        expect(rejected.body.error.code).toBe('LAST_OWNER_PROTECTED');
+      } else {
+        expect(rejected.body.error.code).toBe('INSUFFICIENT_PERMISSIONS');
+      }
 
       // Verify at least 1 OWNER remains in PostgreSQL
       const remainingOwnerId = r1.status === 200 ? IDS.users.alphaOwner : IDS.users.alphaPm;
