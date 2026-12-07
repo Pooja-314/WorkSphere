@@ -40,7 +40,7 @@ export PGHOST PGPORT PGUSER PGPASSWORD
 echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Verifying SHA-256 checksum for ${BACKUP_FILE}..."
 BACKUP_PARENT_DIR="$(dirname "${BACKUP_FILE}")"
 if command -v sha256sum >/dev/null 2>&1; then
-  (cd "${BACKUP_PARENT_DIR}" && sha256sum --check "$(basename "${CHECKSUM_FILE}")")
+  (cd "${BACKUP_PARENT_DIR}" && sha256sum -c "$(basename "${CHECKSUM_FILE}")")
 elif command -v shasum >/dev/null 2>&1; then
   (cd "${BACKUP_PARENT_DIR}" && shasum -a 256 --check "$(basename "${CHECKSUM_FILE}")")
 else

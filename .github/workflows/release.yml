@@ -17,7 +17,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -32,8 +31,12 @@ jobs:
     if: ${{ inputs.rollback_tag == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
     outputs:
       image_tag: ${{ steps.meta.outputs.image_tag }}
+      image_prefix: ${{ steps.meta.outputs.image_prefix }}
     strategy:
       fail-fast: true
       matrix:
@@ -50,9 +53,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Compute immutable release tag
+      - name: Compute immutable release tag and lowercase GHCR prefix
         id: meta
         run: |
+          set -euo pipefail
+          OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
           if [ -n "${{ inputs.release_tag }}" ]; then
             TAG="${{ inputs.release_tag }}"
           elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
@@ -61,6 +66,7 @@ jobs:
             TAG="sha-${GITHUB_SHA::12}"
           fi
           echo "image_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "image_prefix=${{ env.REGISTRY }}/${OWNER_LOWER}/worksphere" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -78,9 +84,12 @@ jobs:
           context: .
           file: ${{ matrix.dockerfile }}
           push: true
+          build-args: |
+            NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL || '/api/v1' }}
+            NEXT_PUBLIC_WS_URL=${{ vars.NEXT_PUBLIC_WS_URL || '/api/v1' }}
           tags: |
-            ${{ env.REGISTRY }}/${{ github.repository_owner }}/worksphere-${{ matrix.service }}:${{ steps.meta.outputs.image_tag }}
-            ${{ env.REGISTRY }}/${{ github.repository_owner }}/worksphere-${{ matrix.service }}:sha-${{ github.sha }}
+            ${{ steps.meta.outputs.image_prefix }}/${{ matrix.service }}:${{ steps.meta.outputs.image_tag }}
+            ${{ steps.meta.outputs.image_prefix }}/${{ matrix.service }}:sha-${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,scope=${{ matrix.service }},mode=max
 
@@ -102,8 +111,9 @@ jobs:
           DEPLOY_HOST: ${{ secrets.STAGING_DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.STAGING_DEPLOY_USER }}
           IMAGE_TAG: ${{ needs.publish-images.outputs.image_tag }}
-          IMAGE_PREFIX: ${{ env.REGISTRY }}/${{ github.repository_owner }}/worksphere
+          IMAGE_PREFIX: ${{ needs.publish-images.outputs.image_prefix }}
         run: |
+          set -euo pipefail
           if [ -z "${DEPLOY_HOST}" ]; then
             echo "Staging deploy host not configured; dry-run validation complete for tag ${IMAGE_TAG}."
             exit 0
@@ -114,21 +124,49 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -H "${DEPLOY_HOST}" >> ~/.ssh/known_hosts
           ssh -i ~/.ssh/deploy_key "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            "cd /opt/worksphere && \
-             WORKSPHERE_IMAGE_PREFIX=${IMAGE_PREFIX} WORKSPHERE_IMAGE_TAG=${IMAGE_TAG} \
-             docker compose --env-file .env.staging -f infra/docker/docker-compose.yml pull && \
-             WORKSPHERE_IMAGE_PREFIX=${IMAGE_PREFIX} WORKSPHERE_IMAGE_TAG=${IMAGE_TAG} \
-             docker compose --env-file .env.staging -f infra/docker/docker-compose.yml up -d --remove-orphans"
+            bash -s -- "${IMAGE_PREFIX}" "${IMAGE_TAG}" <<'EOF'
+          set -euo pipefail
+          IMAGE_PREFIX="$1"
+          IMAGE_TAG="$2"
+          cd /opt/worksphere
+          test -f .env.staging
+          test -d prisma && test -d node_modules
+
+          # Ensure isolated Compose PostgreSQL service is healthy on worksphere_data
+          WORKSPHERE_IMAGE_PREFIX="${IMAGE_PREFIX}" WORKSPHERE_IMAGE_TAG="${IMAGE_TAG}" \
+            docker compose --env-file .env.staging -f infra/docker/docker-compose.yml pull
+          docker compose --env-file .env.staging -f infra/docker/docker-compose.yml up -d --wait postgres
+
+          # Run Prisma migrations inside the internal Compose data network where `postgres:5432` is reachable
+          (
+            set -a && . ./.env.staging && set +a
+            : "${DATABASE_MIGRATION_URL:?DATABASE_MIGRATION_URL must be set}"
+            PG_CID="$(docker compose --env-file .env.staging -f infra/docker/docker-compose.yml ps -q postgres)"
+            DATA_NET="$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}' "${PG_CID}")"
+            test -n "${DATA_NET}"
+            docker run --rm --network "${DATA_NET}" \
+              -v /opt/worksphere/prisma:/work/prisma:ro \
+              -v /opt/worksphere/node_modules:/work/node_modules:ro \
+              -v /opt/worksphere/package.json:/work/package.json:ro \
+              -w /work \
+              -e DATABASE_MIGRATION_URL \
+              node:22-alpine npx --no-install prisma migrate deploy
+          )
+
+          WORKSPHERE_IMAGE_PREFIX="${IMAGE_PREFIX}" WORKSPHERE_IMAGE_TAG="${IMAGE_TAG}" \
+            docker compose --env-file .env.staging -f infra/docker/docker-compose.yml up -d --remove-orphans
+          EOF
 
       - name: Staging post-deploy health-check gate
         env:
           STAGING_BASE_URL: ${{ vars.STAGING_BASE_URL }}
         run: |
+          set -euo pipefail
           if [ -z "${STAGING_BASE_URL}" ]; then
             echo "STAGING_BASE_URL not configured; skipping live HTTP probe in dry-run mode."
             exit 0
           fi
-          for endpoint in "/healthz" "/readyz" "/analytics/health" "/"; do
+          for endpoint in "/health" "/ready" "/analytics/health" "/"; do
             echo "Probing ${STAGING_BASE_URL}${endpoint}..."
             curl --fail --silent --show-error --retry 5 --retry-delay 5 --max-time 10 \
               "${STAGING_BASE_URL}${endpoint}" >/dev/null
@@ -155,8 +193,9 @@ jobs:
           DEPLOY_HOST: ${{ secrets.PROD_DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.PROD_DEPLOY_USER }}
           IMAGE_TAG: ${{ needs.publish-images.outputs.image_tag }}
-          IMAGE_PREFIX: ${{ env.REGISTRY }}/${{ github.repository_owner }}/worksphere
+          IMAGE_PREFIX: ${{ needs.publish-images.outputs.image_prefix }}
         run: |
+          set -euo pipefail
           if [ -z "${DEPLOY_HOST}" ]; then
             echo "Production deploy host not configured; approval-gated dry-run complete for tag ${IMAGE_TAG}."
             exit 0
@@ -167,22 +206,71 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -H "${DEPLOY_HOST}" >> ~/.ssh/known_hosts
           ssh -i ~/.ssh/deploy_key "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            "cd /opt/worksphere && \
-             ./infra/deploy/backup-db.sh && \
-             WORKSPHERE_IMAGE_PREFIX=${IMAGE_PREFIX} WORKSPHERE_IMAGE_TAG=${IMAGE_TAG} \
-             docker compose --env-file .env.production -f infra/docker/docker-compose.yml pull && \
-             WORKSPHERE_IMAGE_PREFIX=${IMAGE_PREFIX} WORKSPHERE_IMAGE_TAG=${IMAGE_TAG} \
-             docker compose --env-file .env.production -f infra/docker/docker-compose.yml up -d --remove-orphans"
+            bash -s -- "${IMAGE_PREFIX}" "${IMAGE_TAG}" <<'EOF'
+          set -euo pipefail
+          IMAGE_PREFIX="$1"
+          IMAGE_TAG="$2"
+          cd /opt/worksphere
+          test -f .env.production
+          test -x ./infra/deploy/backup-db.sh
+          test -d prisma && test -d node_modules
+
+          # 1. Ensure isolated Compose PostgreSQL service is healthy on worksphere_data
+          docker compose --env-file .env.production -f infra/docker/docker-compose.yml up -d --wait postgres
+
+          # 2. Execute pre-deployment backup inside the Compose postgres network where `postgres:5432` is reachable
+          (
+            set -a && . ./.env.production && set +a
+            export PGHOST="${PGHOST:-postgres}"
+            export PGPORT="${PGPORT:-5432}"
+            export PGDATABASE="${PGDATABASE:-${POSTGRES_DB:?POSTGRES_DB must be set}}"
+            export PGUSER="${PGUSER:-${POSTGRES_ADMIN_USER:-${POSTGRES_BOOTSTRAP_USER:?PGUSER must be set}}}"
+            export PGPASSWORD="${PGPASSWORD:-${POSTGRES_ADMIN_PASSWORD:-${POSTGRES_BOOTSTRAP_PASSWORD:?PGPASSWORD must be set}}}"
+            mkdir -p /var/backups/worksphere
+            docker compose --env-file .env.production -f infra/docker/docker-compose.yml run --rm --no-deps \
+              --entrypoint bash \
+              -v /opt/worksphere/infra/deploy/backup-db.sh:/usr/local/bin/backup-db.sh:ro \
+              -v /var/backups/worksphere:/var/backups/worksphere \
+              -e PGHOST -e PGPORT -e PGDATABASE -e PGUSER -e PGPASSWORD \
+              -e BACKUP_DIR=/var/backups/worksphere \
+              postgres /usr/local/bin/backup-db.sh
+          )
+
+          # 3. Pull pinned release images
+          WORKSPHERE_IMAGE_PREFIX="${IMAGE_PREFIX}" WORKSPHERE_IMAGE_TAG="${IMAGE_TAG}" \
+            docker compose --env-file .env.production -f infra/docker/docker-compose.yml pull
+
+          # 4. Run Prisma migrations inside the internal Compose data network where `postgres:5432` is reachable
+          (
+            set -a && . ./.env.production && set +a
+            : "${DATABASE_MIGRATION_URL:?DATABASE_MIGRATION_URL must be set}"
+            PG_CID="$(docker compose --env-file .env.production -f infra/docker/docker-compose.yml ps -q postgres)"
+            DATA_NET="$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}' "${PG_CID}")"
+            test -n "${DATA_NET}"
+            docker run --rm --network "${DATA_NET}" \
+              -v /opt/worksphere/prisma:/work/prisma:ro \
+              -v /opt/worksphere/node_modules:/work/node_modules:ro \
+              -v /opt/worksphere/package.json:/work/package.json:ro \
+              -w /work \
+              -e DATABASE_MIGRATION_URL \
+              node:22-alpine npx --no-install prisma migrate deploy
+          )
+
+          # 5. Roll out application services
+          WORKSPHERE_IMAGE_PREFIX="${IMAGE_PREFIX}" WORKSPHERE_IMAGE_TAG="${IMAGE_TAG}" \
+            docker compose --env-file .env.production -f infra/docker/docker-compose.yml up -d --remove-orphans
+          EOF
 
       - name: Production post-deploy health-check gate
         env:
           PROD_BASE_URL: ${{ vars.PROD_BASE_URL }}
         run: |
+          set -euo pipefail
           if [ -z "${PROD_BASE_URL}" ]; then
             echo "PROD_BASE_URL not configured; skipping live HTTP probe in dry-run mode."
             exit 0
           fi
-          for endpoint in "/healthz" "/readyz" "/analytics/health" "/"; do
+          for endpoint in "/health" "/ready" "/analytics/health" "/"; do
             echo "Probing ${PROD_BASE_URL}${endpoint}..."
             curl --fail --silent --show-error --retry 5 --retry-delay 5 --max-time 10 \
               "${PROD_BASE_URL}${endpoint}" >/dev/null
@@ -205,9 +293,11 @@ jobs:
           DEPLOY_HOST: ${{ secrets.PROD_DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.PROD_DEPLOY_USER }}
           ROLLBACK_TAG: ${{ inputs.rollback_tag || vars.PROD_LAST_KNOWN_GOOD_TAG }}
-          IMAGE_PREFIX: ${{ env.REGISTRY }}/${{ github.repository_owner }}/worksphere
           PROD_BASE_URL: ${{ vars.PROD_BASE_URL }}
         run: |
+          set -euo pipefail
+          OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_PREFIX="${{ env.REGISTRY }}/${OWNER_LOWER}/worksphere"
           if [ -z "${ROLLBACK_TAG}" ]; then
             echo "ERROR: No rollback_tag input or PROD_LAST_KNOWN_GOOD_TAG variable set." >&2
             exit 1
@@ -223,14 +313,14 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -H "${DEPLOY_HOST}" >> ~/.ssh/known_hosts
           ssh -i ~/.ssh/deploy_key "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            "cd /opt/worksphere && \
+            "set -euo pipefail && cd /opt/worksphere && \
              WORKSPHERE_IMAGE_PREFIX=${IMAGE_PREFIX} WORKSPHERE_IMAGE_TAG=${ROLLBACK_TAG} \
              docker compose --env-file .env.production -f infra/docker/docker-compose.yml pull && \
              WORKSPHERE_IMAGE_PREFIX=${IMAGE_PREFIX} WORKSPHERE_IMAGE_TAG=${ROLLBACK_TAG} \
              docker compose --env-file .env.production -f infra/docker/docker-compose.yml up -d --remove-orphans"
 
           if [ -n "${PROD_BASE_URL}" ]; then
-            for endpoint in "/healthz" "/readyz" "/"; do
+            for endpoint in "/health" "/ready" "/analytics/health" "/"; do
               curl --fail --silent --show-error --retry 5 --retry-delay 5 --max-time 10 \
                 "${PROD_BASE_URL}${endpoint}" >/dev/null
             done

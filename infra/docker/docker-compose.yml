@@ -141,6 +141,7 @@ services:
     networks:
       - worksphere_app
       - worksphere_data
+      - worksphere_egress
     healthcheck:
       test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:4000/health >/dev/null 2>&1 || exit 1']
       interval: 15s
@@ -165,6 +166,8 @@ services:
       EMAIL_PROVIDER: ${EMAIL_PROVIDER:-smtp}
       SMTP_HOST: ${SMTP_HOST:-mailpit}
       SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
       EMAIL_FROM: ${EMAIL_FROM:?EMAIL_FROM must be set}
       WEBHOOK_ENCRYPTION_KEYS: ${WEBHOOK_ENCRYPTION_KEYS:?WEBHOOK_ENCRYPTION_KEYS must be set}
       WEBHOOK_ENCRYPTION_ACTIVE_KEY_VERSION: ${WEBHOOK_ENCRYPTION_ACTIVE_KEY_VERSION:-1}
@@ -182,6 +185,7 @@ services:
     networks:
       - worksphere_app
       - worksphere_data
+      - worksphere_egress
     healthcheck:
       test: ['CMD-SHELL', 'pgrep -f "apps/worker/dist/index.js" >/dev/null 2>&1 || exit 1']
       interval: 20s
@@ -304,3 +308,7 @@ networks:
   worksphere_data:
     driver: bridge
     internal: true
+  # Controlled outbound-only egress network for api (external S3/R2) and worker (webhooks/SMTP).
+  # PostgreSQL, Redis, MinIO, Mailpit, and Analytics NEVER join this network.
+  worksphere_egress:
+    driver: bridge
