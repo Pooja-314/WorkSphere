@@ -11,8 +11,9 @@ export function startServer(): void {
   const dbPools = createDbPools(env);
   const app = createApp({ env, dbPools, logger });
 
-  const server: Server = app.listen(env.PORT, '127.0.0.1', () => {
-    logger.info({ port: env.PORT, env: env.NODE_ENV }, 'WorkSphere API listening');
+  const host = process.env.HOST?.trim() || '127.0.0.1';
+  const server: Server = app.listen(env.PORT, host, () => {
+    logger.info({ host, port: env.PORT, env: env.NODE_ENV }, 'WorkSphere API listening');
   });
 
   let isShuttingDown = false;

@@ -32,17 +32,17 @@
 		reverse_proxy api:4000 {
 			header_up X-Forwarded-Proto {scheme}
 			header_up X-Real-IP {remote_host}
-			health_uri /healthz
+			health_uri /health
 			health_interval 15s
 			health_timeout 5s
 		}
 	}
 
-	handle /healthz {
+	handle /health {
 		reverse_proxy api:4000
 	}
 
-	handle /readyz {
+	handle /ready {
 		reverse_proxy api:4000
 	}
 
