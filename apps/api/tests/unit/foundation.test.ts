@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { parseEnv } from '../../src/config/env.js';
 import { createLogger } from '../../src/lib/logger.js';
 import { createApp } from '../../src/app.js';
+import { createGracefulShutdown } from '../../src/server.js';
 import { validateRequest } from '../../src/middleware/validate.js';
 import { createAuthenticateMiddleware } from '../../src/middleware/authenticate.js';
 import { AppDbClient } from '../../src/db/appDb.js';
@@ -185,6 +186,80 @@ describe('Phase 2A — Express Security Foundation, Health & Readiness', () => {
     expect(failRes.body.checks).toEqual({ appDb: false, authDb: false, platformAuditDb: false });
   });
 
+  it('serves GET /metrics with bounded-cardinality operational shape, no sensitive fields, and enforces caller restrictions', async () => {
+    const app = createApp({ env, dbPools: makeMockDbPools(true), logger });
+
+    // Generate at least one recorded request before reading metrics
+    const healthRes = await request(app).get('/health');
+    expect(healthRes.status).toBe(200);
+
+    // Loopback caller is allowed
+    const metricsRes = await request(app).get('/metrics');
+    expect(metricsRes.status).toBe(200);
+    expect(metricsRes.body.service).toBe('worksphere-api');
+    expect(typeof metricsRes.body.startedAt).toBe('string');
+    expect(typeof metricsRes.body.uptimeSeconds).toBe('number');
+    expect(metricsRes.body.uptimeSeconds).toBeGreaterThanOrEqual(0);
+    expect(typeof metricsRes.body.memory.rssBytes).toBe('number');
+    expect(typeof metricsRes.body.memory.heapUsedBytes).toBe('number');
+    expect(typeof metricsRes.body.memory.heapTotalBytes).toBe('number');
+    expect(typeof metricsRes.body.http.requestsTotal).toBe('number');
+    expect(metricsRes.body.http.requestsTotal).toBeGreaterThanOrEqual(1);
+    expect(typeof metricsRes.body.http.inFlightRequests).toBe('number');
+    expect(metricsRes.body.http.statusClasses).toEqual(
+      expect.objectContaining({
+        '2xx': expect.any(Number),
+        '3xx': expect.any(Number),
+        '4xx': expect.any(Number),
+        '5xx': expect.any(Number),
+      }),
+    );
+    expect(metricsRes.body.http.latencyMs).toEqual(
+      expect.objectContaining({
+        count: expect.any(Number),
+        sum: expect.any(Number),
+        min: expect.any(Number),
+        max: expect.any(Number),
+        avg: expect.any(Number),
+      }),
+    );
+
+    const serialized = JSON.stringify(metricsRes.body).toLowerCase();
+    for (const sensitive of [
+      'password',
+      'secret',
+      'token',
+      'authorization',
+      'database',
+      'organizationid',
+    ]) {
+      expect(serialized).not.toContain(sensitive);
+    }
+
+    // External caller without valid X-Service-Token is rejected with 403
+    const externalDenied = await request(app)
+      .get('/metrics')
+      .set('X-Forwarded-For', '203.0.113.10');
+    expect(externalDenied.status).toBe(403);
+    expect(externalDenied.body.error.code).toBe('FORBIDDEN');
+
+    const externalWrongToken = await request(app)
+      .get('/metrics')
+      .set('X-Forwarded-For', '203.0.113.10')
+      .set('X-Service-Token', 'wrong-service-token');
+    expect(externalWrongToken.status).toBe(403);
+    expect(externalWrongToken.body.error.code).toBe('FORBIDDEN');
+
+    // External caller with valid X-Service-Token is allowed and never leaks token
+    const externalAllowed = await request(app)
+      .get('/metrics')
+      .set('X-Forwarded-For', '203.0.113.10')
+      .set('X-Service-Token', env.ANALYTICS_SERVICE_TOKEN);
+    expect(externalAllowed.status).toBe(200);
+    expect(externalAllowed.body.service).toBe('worksphere-api');
+    expect(JSON.stringify(externalAllowed.body)).not.toContain(env.ANALYTICS_SERVICE_TOKEN);
+  });
+
   it('enforces strict CORS allowlist and rejects disallowed origins with 403', async () => {
     const app = createApp({ env, dbPools: makeMockDbPools(true), logger });
 
@@ -351,5 +426,109 @@ describe('Phase 2A — AppDbClient Transaction Safety', () => {
       'ROLLBACK',
     ]);
     expect(releaseCalls).toEqual([true]);
+  });
+});
+
+describe('Graceful Server & Realtime EventBus Shutdown', () => {
+  it('closes HTTP server, Redis event bus, and DB pools cleanly and is idempotent on repeated signals', async () => {
+    const order: string[] = [];
+    const exitCodes: number[] = [];
+
+    const shutdown = createGracefulShutdown({
+      server: {
+        close: (cb?: (err?: Error) => void) => {
+          order.push('http.close');
+          setImmediate(() => cb?.());
+          return {} as never;
+        },
+        closeIdleConnections: () => {
+          order.push('http.closeIdleConnections');
+        },
+      },
+      streamRegistry: {
+        closeAll: (reason?: string) => {
+          order.push(`streamRegistry.closeAll:${reason ?? ''}`);
+          return 2;
+        },
+      },
+      eventBus: {
+        close: async () => {
+          order.push('eventBus.close');
+        },
+      },
+      dbPools: {
+        closeAll: async () => {
+          order.push('dbPools.closeAll');
+        },
+      },
+      logger: {
+        info: () => undefined,
+        error: () => undefined,
+      },
+      exit: (code) => {
+        exitCodes.push(code);
+      },
+      timeoutMs: 5_000,
+    });
+
+    // Repeated SIGINT + SIGTERM must execute cleanup strictly once
+    const p1 = shutdown('SIGINT');
+    const p2 = shutdown('SIGTERM');
+    await Promise.all([p1, p2]);
+
+    expect(order).toEqual([
+      'http.close',
+      'streamRegistry.closeAll:SERVER_SHUTDOWN',
+      'http.closeIdleConnections',
+      'eventBus.close',
+      'dbPools.closeAll',
+    ]);
+    expect(exitCodes).toEqual([0]);
+  });
+
+  it('logs eventBus close errors safely, still closes DB pools, and exits with code 1', async () => {
+    const errors: unknown[] = [];
+    const exitCodes: number[] = [];
+    let dbClosed = false;
+
+    const shutdown = createGracefulShutdown({
+      server: {
+        close: (cb?: (err?: Error) => void) => {
+          cb?.();
+          return {} as never;
+        },
+      },
+      streamRegistry: {
+        closeAll: () => {
+          throw new Error('SSE closer failed');
+        },
+      },
+      eventBus: {
+        close: async () => {
+          throw new Error('Redis socket already closed');
+        },
+      },
+      dbPools: {
+        closeAll: async () => {
+          dbClosed = true;
+        },
+      },
+      logger: {
+        info: () => undefined,
+        error: (...args: unknown[]) => {
+          errors.push(args);
+        },
+      },
+      exit: (code) => {
+        exitCodes.push(code);
+      },
+      timeoutMs: 5_000,
+    });
+
+    await shutdown('SIGTERM');
+
+    expect(errors.length).toBe(2);
+    expect(dbClosed).toBe(true);
+    expect(exitCodes).toEqual([1]);
   });
 });

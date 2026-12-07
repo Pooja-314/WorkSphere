@@ -208,6 +208,29 @@ const envSchema = z
 
     ANALYTICS_SERVICE_URL: z.string().url().default('http://127.0.0.1:8000'),
     ANALYTICS_SERVICE_TOKEN: z.string().min(1).default(DEV_ANALYTICS_SERVICE_TOKEN),
+
+    REDIS_URL: z
+      .string()
+      .min(1)
+      .default('redis://127.0.0.1:6379')
+      .superRefine((rawUrl, ctx) => {
+        let parsed: URL;
+        try {
+          parsed = new URL(rawUrl);
+        } catch {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'REDIS_URL must be a valid Redis URL',
+          });
+          return;
+        }
+        if (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:') {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'REDIS_URL must use redis:// or rediss:// protocol',
+          });
+        }
+      }),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === 'production' && !data.COOKIE_SECURE) {

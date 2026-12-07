@@ -9,7 +9,16 @@ import { createDbPools, type DbPools } from '../../src/db/dbPools.js';
 import { createLogger } from '../../src/lib/logger.js';
 import { createApp } from '../../src/app.js';
 import { signAccessToken } from '../../src/modules/auth/auth.crypto.js';
-import { tenantEventBus } from '../../src/modules/realtime/realtime.bus.js';
+import {
+  createRealtimeRouter,
+  RealtimeStreamRegistry,
+} from '../../src/modules/realtime/realtime.routes.js';
+import { createGracefulShutdown } from '../../src/server.js';
+import {
+  tenantEventBus,
+  TenantEventBus,
+  type RealtimeEvent,
+} from '../../src/modules/realtime/realtime.bus.js';
 import {
   BILLING_SIGNATURE_HEADER,
   signBillingWebhookPayload,
@@ -213,6 +222,324 @@ describe('Workstream B — A07 Realtime SSE, A08 Sandbox Billing & A13 OpenAPI D
         await new Promise<void>((resolve) => server.close(() => resolve()));
       }
     });
+
+    it('fans out events cross-process via Redis Pub/Sub, suppresses duplicate eventIds, and enforces tenant isolation', async () => {
+      const subscriberBus = new TenantEventBus({ redisUrl: env.REDIS_URL });
+      const publisherBus = new TenantEventBus({ redisUrl: env.REDIS_URL });
+
+      try {
+        await Promise.all([
+          subscriberBus.waitUntilRedisReady(5_000),
+          publisherBus.waitUntilRedisReady(5_000),
+        ]);
+
+        const alphaEvents: RealtimeEvent[] = [];
+        const betaEvents: RealtimeEvent[] = [];
+
+        const unsubAlpha = subscriberBus.subscribe(IDS.orgs.alpha, (evt) => {
+          alphaEvents.push(evt);
+        });
+        const unsubBeta = subscriberBus.subscribe(IDS.orgs.beta, (evt) => {
+          betaEvents.push(evt);
+        });
+
+        try {
+          const sharedEventId = randomUUID();
+          // Publish from a separate TenantEventBus instance (simulating another API/worker process)
+          publisherBus.publish(IDS.orgs.alpha, {
+            id: sharedEventId,
+            type: 'task.assigned',
+            data: { entityType: 'task', entityId: 'task-cross-process-1' },
+          });
+
+          // Wait for Redis Pub/Sub delivery to subscriberBus
+          const deadline = Date.now() + 5_000;
+          while (alphaEvents.length === 0 && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 50));
+          }
+
+          expect(alphaEvents).toHaveLength(1);
+          expect(alphaEvents[0]?.id).toBe(sharedEventId);
+          expect(alphaEvents[0]?.organizationId).toBe(IDS.orgs.alpha);
+          expect(alphaEvents[0]?.type).toBe('task.assigned');
+          expect(betaEvents).toHaveLength(0);
+
+          // Publish a second event with the exact same eventId from a fresh publisher bus
+          const duplicatePublisherBus = new TenantEventBus({ redisUrl: env.REDIS_URL });
+          try {
+            await duplicatePublisherBus.waitUntilRedisReady(5_000);
+            duplicatePublisherBus.publish(IDS.orgs.alpha, {
+              id: sharedEventId,
+              type: 'task.assigned',
+              data: { entityType: 'task', entityId: 'task-cross-process-1' },
+            });
+            await new Promise((r) => setTimeout(r, 250));
+          } finally {
+            await duplicatePublisherBus.close();
+          }
+
+          // Duplicate eventId MUST be suppressed by bounded dedup cache
+          expect(alphaEvents).toHaveLength(1);
+          expect(betaEvents).toHaveLength(0);
+        } finally {
+          unsubAlpha();
+          unsubBeta();
+        }
+      } finally {
+        await Promise.all([subscriberBus.close(), publisherBus.close()]);
+      }
+    });
+
+    it('terminates active SSE stream on mid-stream membership revocation and role downgrade, while keeping valid members connected', async () => {
+      const isolatedBus = new TenantEventBus();
+      const revocationApp = createApp({
+        env,
+        dbPools,
+        logger: createLogger('silent', 'test'),
+        mountApiRoutes: (apiV1Router) => {
+          apiV1Router.use(
+            '/test-realtime/:orgId/events',
+            createRealtimeRouter(dbPools, env, isolatedBus, {
+              heartbeatMs: 5_000,
+              revalidateMs: 80,
+              enableRedisBridge: false,
+            }),
+          );
+        },
+      });
+
+      const revServer = revocationApp.listen(0, '127.0.0.1');
+      await new Promise<void>((resolve) => revServer.once('listening', resolve));
+      const revAddr = revServer.address() as AddressInfo;
+      const revBaseUrl = `http://127.0.0.1:${revAddr.port}`;
+
+      const tempEmail = `sse.revoke.${randomUUID().slice(0, 8)}@worksphere.local`;
+      const tempPassword = 'SseRevokeTestPassword!123';
+      let tempUserId: string | null = null;
+      const ownerToken = tokenFor(IDS.users.alphaOwner);
+
+      try {
+        // Register a temporary user via the real Auth API
+        const regRes = await request(revocationApp)
+          .post('/api/v1/auth/register')
+          .send({
+            email: tempEmail,
+            password: tempPassword,
+            fullName: 'SSE Revoke Test User',
+          })
+          .expect(201);
+        tempUserId = (regRes.body as { user: { id: string } }).user.id;
+
+        // Add temp user as PROJECT_MANAGER in Acme Alpha under worksphere_app RLS
+        await dbPools.appDb.withTransaction(
+          { organizationId: IDS.orgs.alpha, userId: IDS.users.alphaOwner },
+          async (client) => {
+            await client.query(
+              `INSERT INTO public.memberships (id, organization_id, user_id, role, updated_at)
+               VALUES ($1, $2, $3, 'PROJECT_MANAGER', now())`,
+              [randomUUID(), IDS.orgs.alpha, tempUserId],
+            );
+          },
+        );
+
+        const tempToken = tokenFor(tempUserId);
+
+        // 1. Role downgrade during active stream (PROJECT_MANAGER -> TEAM_MEMBER)
+        const downgradeController = new AbortController();
+        const downgradeRes = await fetch(
+          `${revBaseUrl}/api/v1/test-realtime/${IDS.orgs.alpha}/events/stream`,
+          {
+            headers: { Authorization: `Bearer ${tempToken}` },
+            signal: downgradeController.signal,
+          },
+        );
+        expect(downgradeRes.status).toBe(200);
+
+        const downgradeReader = downgradeRes.body!.getReader();
+        const decoder = new TextDecoder();
+        let downgradeChunks = '';
+        const firstRead = await downgradeReader.read();
+        downgradeChunks += decoder.decode(firstRead.value, { stream: true });
+        expect(downgradeChunks).toContain('event: connected');
+
+        // Also open a valid OWNER stream to confirm valid membership stays connected
+        const validController = new AbortController();
+        const validRes = await fetch(
+          `${revBaseUrl}/api/v1/test-realtime/${IDS.orgs.alpha}/events/stream`,
+          {
+            headers: { Authorization: `Bearer ${ownerToken}` },
+            signal: validController.signal,
+          },
+        );
+        expect(validRes.status).toBe(200);
+        const validReader = validRes.body!.getReader();
+        let validChunks = decoder.decode((await validReader.read()).value, { stream: true });
+        expect(validChunks).toContain('event: connected');
+
+        // Downgrade temp user role via real Members API
+        await request(revocationApp)
+          .patch(`/api/v1/organizations/${IDS.orgs.alpha}/members/${tempUserId}`)
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .send({ role: 'TEAM_MEMBER' })
+          .expect(200);
+
+        // Wait for stream to terminate on revalidation tick
+        while (true) {
+          const next = await downgradeReader.read();
+          if (next.done) break;
+          downgradeChunks += decoder.decode(next.value, { stream: true });
+        }
+        expect(downgradeChunks).toContain('event: revoked');
+
+        // Publish event AFTER downgrade — revoked stream gets nothing, valid OWNER stream receives it
+        isolatedBus.publish(IDS.orgs.alpha, {
+          type: 'task.updated',
+          data: { marker: 'post-downgrade-event' },
+        });
+        const validAfterDowngrade = await validReader.read();
+        validChunks += decoder.decode(validAfterDowngrade.value, { stream: true });
+        expect(validChunks).toContain('post-downgrade-event');
+        expect(downgradeChunks).not.toContain('post-downgrade-event');
+        validController.abort();
+        await validReader.cancel().catch(() => undefined);
+
+        // 2. Membership revocation during active stream
+        const revokeRes = await fetch(
+          `${revBaseUrl}/api/v1/test-realtime/${IDS.orgs.alpha}/events/stream`,
+          { headers: { Authorization: `Bearer ${tempToken}` } },
+        );
+        expect(revokeRes.status).toBe(200);
+        const revokeReader = revokeRes.body!.getReader();
+        let revokeChunks = decoder.decode((await revokeReader.read()).value, { stream: true });
+        expect(revokeChunks).toContain('event: connected');
+
+        // Remove temp user membership via real Members API
+        await request(revocationApp)
+          .delete(`/api/v1/organizations/${IDS.orgs.alpha}/members/${tempUserId}`)
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .expect(200);
+
+        while (true) {
+          const next = await revokeReader.read();
+          if (next.done) break;
+          revokeChunks += decoder.decode(next.value, { stream: true });
+        }
+        expect(revokeChunks).toContain('event: revoked');
+
+        isolatedBus.publish(IDS.orgs.alpha, {
+          type: 'task.updated',
+          data: { marker: 'post-revoke-event' },
+        });
+        expect(revokeChunks).not.toContain('post-revoke-event');
+        expect(isolatedBus.listenerCount(IDS.orgs.alpha)).toBe(0);
+      } finally {
+        if (tempUserId) {
+          await dbPools.appDb
+            .withTransaction(
+              { organizationId: IDS.orgs.alpha, userId: IDS.users.alphaOwner },
+              async (client) => {
+                await client.query(
+                  `DELETE FROM public.memberships WHERE organization_id = $1 AND user_id = $2`,
+                  [IDS.orgs.alpha, tempUserId],
+                );
+              },
+            )
+            .catch(() => undefined);
+          await dbPools.appDb
+            .withTransaction({ userId: tempUserId }, async (client) => {
+              await client.query(`DELETE FROM public.refresh_tokens WHERE user_id = $1`, [
+                tempUserId,
+              ]);
+              await client.query(`UPDATE public.users SET is_active = false WHERE id = $1`, [
+                tempUserId,
+              ]);
+            })
+            .catch(() => undefined);
+        }
+        await isolatedBus.close();
+        revServer.closeAllConnections?.();
+        await new Promise<void>((resolve) => revServer.close(() => resolve()));
+      }
+    });
+
+    it('terminates active SSE connections with a shutdown event during graceful SIGTERM shutdown without waiting for force timeout', async () => {
+      const isolatedBus = new TenantEventBus();
+      const isolatedRegistry = new RealtimeStreamRegistry();
+      const shutdownApp = createApp({
+        env,
+        dbPools,
+        logger: createLogger('silent', 'test'),
+        mountApiRoutes: (apiV1Router) => {
+          apiV1Router.use(
+            '/test-shutdown/:orgId/events',
+            createRealtimeRouter(dbPools, env, isolatedBus, {
+              heartbeatMs: 5_000,
+              revalidateMs: 5_000,
+              enableRedisBridge: false,
+              streamRegistry: isolatedRegistry,
+            }),
+          );
+        },
+      });
+
+      const shutdownServer = shutdownApp.listen(0, '127.0.0.1');
+      await new Promise<void>((resolve) => shutdownServer.once('listening', resolve));
+      const addr = shutdownServer.address() as AddressInfo;
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+      const ownerToken = tokenFor(IDS.users.alphaOwner);
+
+      let dbClosed = false;
+      const exitCodes: number[] = [];
+
+      const sseRes = await fetch(
+        `${baseUrl}/api/v1/test-shutdown/${IDS.orgs.alpha}/events/stream`,
+        {
+          headers: { Authorization: `Bearer ${ownerToken}` },
+        },
+      );
+      expect(sseRes.status).toBe(200);
+
+      const reader = sseRes.body!.getReader();
+      const decoder = new TextDecoder();
+      let chunks = decoder.decode((await reader.read()).value, { stream: true });
+      expect(chunks).toContain('event: connected');
+      expect(isolatedRegistry.activeCount).toBe(1);
+      expect(isolatedBus.listenerCount(IDS.orgs.alpha)).toBe(1);
+
+      const shutdown = createGracefulShutdown({
+        server: shutdownServer,
+        streamRegistry: isolatedRegistry,
+        eventBus: isolatedBus,
+        dbPools: {
+          closeAll: async () => {
+            dbClosed = true;
+          },
+        },
+        logger: createLogger('silent', 'test'),
+        exit: (code) => {
+          exitCodes.push(code);
+        },
+        timeoutMs: 5_000,
+      });
+
+      // Trigger SIGTERM and duplicate SIGINT concurrently
+      const shutdownDone = Promise.all([shutdown('SIGTERM'), shutdown('SIGINT')]);
+
+      while (true) {
+        const next = await reader.read();
+        if (next.done) break;
+        chunks += decoder.decode(next.value, { stream: true });
+      }
+
+      await shutdownDone;
+
+      expect(chunks).toContain('event: shutdown');
+      expect(chunks).toContain('SERVER_SHUTDOWN');
+      expect(isolatedRegistry.activeCount).toBe(0);
+      expect(isolatedBus.listenerCount(IDS.orgs.alpha)).toBe(0);
+      expect(dbClosed).toBe(true);
+      expect(exitCodes).toEqual([0]);
+    });
   });
 
   describe('A08 — Sandbox Billing & Signed Inbound Webhooks', () => {
@@ -350,6 +677,51 @@ describe('Workstream B — A07 Realtime SSE, A08 Sandbox Billing & A13 OpenAPI D
         .set('Authorization', `Bearer ${alphaMemberTok}`)
         .send({ targetPlanTier: 'ENTERPRISE' })
         .expect(403);
+    });
+
+    it('verifies HMAC strictly over raw HTTP bytes for pretty-printed JSON and rejects single-byte tampering', async () => {
+      const eventId = `evt_raw_${randomUUID()}`;
+      const payload = {
+        eventId,
+        type: 'subscription.upgraded' as const,
+        organizationId: IDS.orgs.alpha,
+        planTier: 'PRO' as const,
+        timestamp: new Date().toISOString(),
+      };
+      // Pretty-printed JSON differs from JSON.stringify(req.body)
+      const prettyRaw = JSON.stringify(payload, null, 2);
+      const sigForRawBytes = signBillingWebhookPayload(prettyRaw, TEST_BILLING_SECRET);
+
+      // 1. Valid signature over exact pretty-printed raw bytes MUST succeed (200)
+      const okRes = await request(app)
+        .post('/api/v1/webhooks/billing/sandbox')
+        .set('Content-Type', 'application/json')
+        .set(BILLING_SIGNATURE_HEADER, sigForRawBytes)
+        .send(prettyRaw)
+        .expect(200);
+      expect(okRes.body.processed).toBe(true);
+      expect(okRes.body.duplicate).toBe(false);
+
+      // 2. Same semantic JSON with 1-byte whitespace tamper MUST fail signature verification (401)
+      const tamperedRaw = `${prettyRaw} `;
+      const tamperedRes = await request(app)
+        .post('/api/v1/webhooks/billing/sandbox')
+        .set('Content-Type', 'application/json')
+        .set(BILLING_SIGNATURE_HEADER, sigForRawBytes)
+        .send(tamperedRaw)
+        .expect(401);
+      expect(tamperedRes.body.error.code).toBe('INVALID_WEBHOOK_SIGNATURE');
+
+      // 3. Re-sending the exact original raw bytes with a fresh valid signature is idempotent (duplicate=true)
+      const replaySig = signBillingWebhookPayload(prettyRaw, TEST_BILLING_SECRET);
+      const dupRes = await request(app)
+        .post('/api/v1/webhooks/billing/sandbox')
+        .set('Content-Type', 'application/json')
+        .set(BILLING_SIGNATURE_HEADER, replaySig)
+        .send(prettyRaw)
+        .expect(200);
+      expect(dupRes.body.duplicate).toBe(true);
+      expect(dupRes.body.processed).toBe(false);
     });
   });
 
