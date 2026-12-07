@@ -43,11 +43,7 @@ function extractRawPayload(req: Request): { rawPayload: string; parsedBody: unkn
     }
   }
 
-  if (req.body && typeof req.body === 'object') {
-    return { rawPayload: JSON.stringify(req.body), parsedBody: req.body };
-  }
-
-  throw new ValidationError('Missing billing webhook payload');
+  throw new ValidationError('Missing raw billing webhook payload for signature verification');
 }
 
 /**

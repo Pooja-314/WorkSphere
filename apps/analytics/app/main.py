@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 import uuid
-from typing import Annotated
+from datetime import datetime, timezone
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Request, status
 from fastapi.responses import JSONResponse
@@ -33,6 +35,73 @@ from app.schemas import (
 logger = logging.getLogger("worksphere.analytics")
 
 
+class _MetricsCollector:
+    """Bounded-cardinality operational HTTP metrics collector.
+
+    Intentionally excludes raw URL paths, tenant IDs, PII, request bodies, and headers.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._started_at = datetime.now(timezone.utc).isoformat()
+        self._started_monotonic = time.monotonic()
+        self._requests_total = 0
+        self._status_classes: dict[str, int] = {
+            "2xx": 0,
+            "3xx": 0,
+            "4xx": 0,
+            "5xx": 0,
+        }
+        self._latency_count = 0
+        self._latency_sum_ms = 0.0
+        self._latency_min_ms: float | None = None
+        self._latency_max_ms = 0.0
+
+    def record(self, status_code: int, duration_ms: float) -> None:
+        with self._lock:
+            self._requests_total += 1
+            if 200 <= status_code < 300:
+                self._status_classes["2xx"] += 1
+            elif 300 <= status_code < 400:
+                self._status_classes["3xx"] += 1
+            elif 400 <= status_code < 500:
+                self._status_classes["4xx"] += 1
+            elif 500 <= status_code < 600:
+                self._status_classes["5xx"] += 1
+
+            self._latency_count += 1
+            self._latency_sum_ms += duration_ms
+            self._latency_min_ms = (
+                duration_ms
+                if self._latency_min_ms is None
+                else min(self._latency_min_ms, duration_ms)
+            )
+            self._latency_max_ms = max(self._latency_max_ms, duration_ms)
+
+    def snapshot(self, service_name: str, service_version: str) -> dict[str, Any]:
+        with self._lock:
+            count = self._latency_count
+            avg_ms = round(self._latency_sum_ms / count, 2) if count > 0 else 0.0
+            min_ms = round(self._latency_min_ms, 2) if self._latency_min_ms is not None else 0.0
+            return {
+                "service": service_name,
+                "version": service_version,
+                "started_at": self._started_at,
+                "uptime_seconds": round(max(0.0, time.monotonic() - self._started_monotonic), 2),
+                "http": {
+                    "requests_total": self._requests_total,
+                    "status_classes": dict(self._status_classes),
+                    "latency_ms": {
+                        "count": count,
+                        "sum": round(self._latency_sum_ms, 2),
+                        "min": min_ms,
+                        "max": round(self._latency_max_ms, 2),
+                        "avg": avg_ms,
+                    },
+                },
+            }
+
+
 def _configure_logging(log_level: str) -> None:
     logging.basicConfig(
         level=getattr(logging, log_level, logging.INFO),
@@ -57,6 +126,8 @@ def create_app(settings: AnalyticsSettings | None = None) -> FastAPI:
         openapi_url="/openapi.json",
     )
     app.state.settings = runtime_settings
+    metrics = _MetricsCollector()
+    app.state.metrics = metrics
 
     @app.middleware("http")
     async def request_id_and_logging_middleware(request: Request, call_next):
@@ -68,6 +139,7 @@ def create_app(settings: AnalyticsSettings | None = None) -> FastAPI:
             response = await call_next(request)
         except Exception:
             elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            metrics.record(status.HTTP_500_INTERNAL_SERVER_ERROR, elapsed_ms)
             logger.exception(
                 json.dumps(
                     {
@@ -90,6 +162,7 @@ def create_app(settings: AnalyticsSettings | None = None) -> FastAPI:
             )
 
         elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
+        metrics.record(response.status_code, elapsed_ms)
         response.headers["X-Request-ID"] = request_id
         logger.info(
             json.dumps(
@@ -149,6 +222,15 @@ def create_app(settings: AnalyticsSettings | None = None) -> FastAPI:
             "service": runtime_settings.service_name,
             "environment": runtime_settings.node_env,
         }
+
+    @app.get("/metrics", tags=["Health"])
+    def get_metrics(
+        _auth: Annotated[str, Depends(verify_service_token)],
+    ) -> dict[str, Any]:
+        return metrics.snapshot(
+            service_name=runtime_settings.service_name,
+            service_version=runtime_settings.service_version,
+        )
 
     @app.post(
         "/api/v1/analytics/project-health",

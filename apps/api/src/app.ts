@@ -9,6 +9,7 @@ import { ForbiddenError } from './lib/errors.js';
 import { createMailer, type Mailer } from './lib/mailer.js';
 import { createObjectStorage, type ObjectStorage } from './lib/storage.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
+import { createMetricsMiddleware } from './middleware/metrics.js';
 import { createRateLimiter } from './middleware/rateLimit.js';
 import { createErrorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { createHealthRouter } from './modules/health/health.routes.js';
@@ -40,7 +41,10 @@ export function createApp(options: CreateAppOptions): Express {
   // 1. Correlation ID on every request and response
   app.use(requestIdMiddleware);
 
-  // 2. HTTP security headers
+  // 2. Bounded-cardinality operational HTTP metrics
+  app.use(createMetricsMiddleware());
+
+  // 3. HTTP security headers
   app.use(
     helmet({
       contentSecurityPolicy: {
@@ -77,8 +81,14 @@ export function createApp(options: CreateAppOptions): Express {
   );
 
   // 4. Signed cookie & bounded JSON parsing (bypass JSON parser on raw binary attachment uploads)
+  // Capture exact raw request bytes via `verify` for cryptographic webhook HMAC verification.
   app.use(cookieParser(env.COOKIE_SECRET));
-  const jsonParser = express.json({ limit: '1mb' });
+  const jsonParser = express.json({
+    limit: '1mb',
+    verify: (req, _res, buf) => {
+      (req as express.Request & { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+    },
+  });
   app.use((req, res, next) => {
     if (req.method === 'POST' && req.path.endsWith('/attachments')) {
       next();
@@ -87,8 +97,8 @@ export function createApp(options: CreateAppOptions): Express {
     jsonParser(req, res, next);
   });
 
-  // 5. Health & readiness endpoints (unthrottled for local/orchestrator probes)
-  app.use('/', createHealthRouter(dbPools));
+  // 5. Health, readiness & internal metrics endpoints (unthrottled for local/orchestrator probes)
+  app.use('/', createHealthRouter(dbPools, env));
 
   // 6. Rate-limited versioned API router
   const apiRateLimiter = createRateLimiter({

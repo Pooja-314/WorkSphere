@@ -34,11 +34,7 @@ interface FastApiTaskSnapshot {
   due_at: string | null;
 }
 
-async function callAnalyticsService<T>(
-  env: AppEnv,
-  path: string,
-  payload: unknown,
-): Promise<T> {
+async function callAnalyticsService<T>(env: AppEnv, path: string, payload: unknown): Promise<T> {
   const baseUrl = env.ANALYTICS_SERVICE_URL.replace(/\/+$/, '');
   let response: globalThis.Response;
   try {

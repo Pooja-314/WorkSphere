@@ -455,9 +455,53 @@ def test_openapi_schema_verification(client: TestClient) -> None:
     expected_paths = {
         "/health",
         "/ready",
+        "/metrics",
         "/api/v1/analytics/project-health",
         "/api/v1/analytics/workload",
         "/api/v1/analytics/cycle-time",
         "/api/v1/analytics/delivery-summary",
     }
     assert expected_paths.issubset(paths)
+
+
+def test_metrics_endpoint_requires_auth_and_returns_bounded_shape(client: TestClient) -> None:
+    # Unauthenticated external request must be rejected with 401
+    unauth_resp = client.get("/metrics")
+    assert unauth_resp.status_code == 401
+    assert TEST_TOKEN not in unauth_resp.text
+
+    # Invalid X-Service-Token must be rejected with 401
+    wrong_resp = client.get("/metrics", headers={"X-Service-Token": "invalid-token"})
+    assert wrong_resp.status_code == 401
+    assert TEST_TOKEN not in wrong_resp.text
+
+    # Record a successful request first
+    health_resp = client.get("/health")
+    assert health_resp.status_code == 200
+
+    # Valid X-Service-Token succeeds with operational metrics shape and zero secret leakage
+    metrics_resp = client.get("/metrics", headers=ALT_AUTH_HEADERS)
+    assert metrics_resp.status_code == 200
+    body = metrics_resp.json()
+    assert body["service"] == "worksphere-analytics"
+    assert isinstance(body["uptime_seconds"], (int, float))
+    assert body["uptime_seconds"] >= 0
+    assert isinstance(body["started_at"], str)
+
+    http_metrics = body["http"]
+    assert isinstance(http_metrics["requests_total"], int)
+    assert http_metrics["requests_total"] >= 3
+    assert set(http_metrics["status_classes"].keys()) == {"2xx", "3xx", "4xx", "5xx"}
+    assert http_metrics["status_classes"]["2xx"] >= 1
+    assert http_metrics["status_classes"]["4xx"] >= 2
+
+    latency = http_metrics["latency_ms"]
+    assert latency["count"] >= 3
+    assert isinstance(latency["avg"], (int, float))
+    assert isinstance(latency["max"], (int, float))
+    assert latency["max"] >= latency["avg"] >= 0
+
+    serialized = metrics_resp.text.lower()
+    assert TEST_TOKEN.lower() not in serialized
+    for sensitive in ("password", "secret", "token", "authorization", "database", "organization_id"):
+        assert sensitive not in serialized
