@@ -105,6 +105,54 @@ describe('Phase 2A — Environment Validation (Zod)', () => {
       parseEnv(makeValidRawEnv({ NODE_ENV: 'production', COOKIE_SECURE: 'false' })),
     ).toThrow(/COOKIE_SECURE must be true/);
   });
+
+  it('rejects the development fallback ANALYTICS_SERVICE_TOKEN in production without leaking it', () => {
+    const prodBase = {
+      NODE_ENV: 'production',
+      COOKIE_SECURE: 'true',
+      WEBHOOK_ENCRYPTION_KEYS: `1:${crypto.randomBytes(32).toString('hex')}`,
+    };
+
+    // Omitted token falls back to dev default and must be rejected in production
+    let omittedError = '';
+    try {
+      parseEnv(makeValidRawEnv(prodBase));
+    } catch (err) {
+      omittedError = err instanceof Error ? err.message : String(err);
+    }
+    expect(omittedError).toMatch(/ANALYTICS_SERVICE_TOKEN must not use the development fallback/);
+    expect(omittedError).not.toContain('dev-local-analytics-service-token-change-in-prod');
+
+    // Explicitly passing the dev fallback must also be rejected in production
+    expect(() =>
+      parseEnv(
+        makeValidRawEnv({
+          ...prodBase,
+          ANALYTICS_SERVICE_TOKEN: 'dev-local-analytics-service-token-change-in-prod',
+        }),
+      ),
+    ).toThrow(/ANALYTICS_SERVICE_TOKEN must not use the development fallback/);
+  });
+
+  it('accepts an externally supplied ANALYTICS_SERVICE_TOKEN in production and preserves dev/test fallback', () => {
+    const prodToken = crypto.randomBytes(32).toString('hex');
+    const prodEnv = parseEnv(
+      makeValidRawEnv({
+        NODE_ENV: 'production',
+        COOKIE_SECURE: 'true',
+        WEBHOOK_ENCRYPTION_KEYS: `1:${crypto.randomBytes(32).toString('hex')}`,
+        ANALYTICS_SERVICE_TOKEN: prodToken,
+      }),
+    );
+    expect(prodEnv.NODE_ENV).toBe('production');
+    expect(prodEnv.ANALYTICS_SERVICE_TOKEN).toBe(prodToken);
+
+    const devEnv = parseEnv(makeValidRawEnv({ NODE_ENV: 'development' }));
+    expect(devEnv.ANALYTICS_SERVICE_TOKEN).toBeTruthy();
+
+    const testEnv = parseEnv(makeValidRawEnv({ NODE_ENV: 'test' }));
+    expect(testEnv.ANALYTICS_SERVICE_TOKEN).toBeTruthy();
+  });
 });
 
 describe('Phase 2A — Express Security Foundation, Health & Readiness', () => {

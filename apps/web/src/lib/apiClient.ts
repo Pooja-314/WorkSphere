@@ -36,7 +36,7 @@ export function isConcurrencyConflict(error: unknown): error is ApiError {
   return (
     error instanceof ApiError &&
     error.status === 409 &&
-    error.code === 'OPTIMISTIC_CONCURRENCY_CONFLICT'
+    (error.code === 'VERSION_CONFLICT' || error.code === 'OPTIMISTIC_CONCURRENCY_CONFLICT')
   );
 }
 

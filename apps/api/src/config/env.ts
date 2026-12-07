@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { parseWebhookEncryptionKeyring } from '../lib/webhookCrypto.js';
 
+const DEV_ANALYTICS_SERVICE_TOKEN = 'dev-local-analytics-service-token-change-in-prod';
+
 const FORBIDDEN_RUNTIME_DB_USERS = new Set([
   'worksphere_bootstrap',
   'worksphere_admin',
@@ -203,6 +205,9 @@ const envSchema = z
 
     WEBHOOK_ENCRYPTION_KEYS: z.string().optional(),
     WEBHOOK_ENCRYPTION_ACTIVE_KEY_VERSION: z.coerce.number().int().min(1).default(1),
+
+    ANALYTICS_SERVICE_URL: z.string().url().default('http://127.0.0.1:8000'),
+    ANALYTICS_SERVICE_TOKEN: z.string().min(1).default(DEV_ANALYTICS_SERVICE_TOKEN),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === 'production' && !data.COOKIE_SECURE) {
@@ -217,6 +222,17 @@ const envSchema = z
         code: z.ZodIssueCode.custom,
         path: ['WEBHOOK_ENCRYPTION_KEYS'],
         message: 'WEBHOOK_ENCRYPTION_KEYS is required when NODE_ENV=production',
+      });
+    }
+    if (
+      data.NODE_ENV === 'production' &&
+      data.ANALYTICS_SERVICE_TOKEN === DEV_ANALYTICS_SERVICE_TOKEN
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['ANALYTICS_SERVICE_TOKEN'],
+        message:
+          'ANALYTICS_SERVICE_TOKEN must not use the development fallback when NODE_ENV=production',
       });
     }
     if (data.WEBHOOK_ENCRYPTION_KEYS) {
