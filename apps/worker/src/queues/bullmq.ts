@@ -7,8 +7,16 @@ export const QUEUE_NAMES = {
   NOTIFICATIONS: 'notifications',
   WORKFLOWS: 'workflows',
   WEBHOOKS: 'webhooks',
+  ANALYTICS: 'analytics',
   DEAD_LETTER: 'dead-letter',
 } as const;
+
+export interface AnalyticsJobPayload {
+  organizationId: string;
+  triggeredBy: string;
+  requestedAt: string;
+  idempotencyKey: string;
+}
 
 export type WebhookQueueJobPayload =
   | {
@@ -93,6 +101,7 @@ export const DEFAULT_JOB_OPTIONS: JobsOptions = {
 export interface OutboxQueuePublisher {
   publishDomainEvent(event: OutboxJobPayload): Promise<string>;
   publishWorkflowEvent?(event: OutboxJobPayload): Promise<string>;
+  publishAnalyticsRefresh?(payload: AnalyticsJobPayload): Promise<string>;
   publishWebhookDelivery?(params: {
     organizationId: string;
     deliveryId: string;
@@ -108,6 +117,7 @@ export interface WorkerQueues extends OutboxQueuePublisher {
   readonly notifications: Queue<OutboxJobPayload>;
   readonly workflows: Queue<OutboxJobPayload>;
   readonly webhooks: Queue<WebhookQueueJobPayload>;
+  readonly analytics: Queue<AnalyticsJobPayload>;
   readonly deadLetter: Queue<DeadLetterJobPayload>;
   ping(): Promise<string>;
   close(): Promise<void>;
@@ -141,6 +151,11 @@ export function createWorkerQueues(redisUrl: string, prefix: string): WorkerQueu
     prefix,
     defaultJobOptions: DEFAULT_JOB_OPTIONS,
   });
+  const analytics = new Queue<AnalyticsJobPayload>(QUEUE_NAMES.ANALYTICS, {
+    connection,
+    prefix,
+    defaultJobOptions: DEFAULT_JOB_OPTIONS,
+  });
   const deadLetter = new Queue<DeadLetterJobPayload>(QUEUE_NAMES.DEAD_LETTER, {
     connection,
     prefix,
@@ -156,6 +171,7 @@ export function createWorkerQueues(redisUrl: string, prefix: string): WorkerQueu
     notifications,
     workflows,
     webhooks,
+    analytics,
     deadLetter,
 
     async publishDomainEvent(event: OutboxJobPayload): Promise<string> {
@@ -196,7 +212,28 @@ export function createWorkerQueues(redisUrl: string, prefix: string): WorkerQueu
         { kind: 'event-fanout', event },
         { jobId: whJobId },
       );
+      if (event.eventType.startsWith('task.') || event.eventType.startsWith('project.')) {
+        const analyticsJobId = deriveDeterministicJobId(event.idempotencyKey, 'analytics');
+        await analytics.add(
+          'refresh-tenant-analytics',
+          {
+            organizationId: event.organizationId,
+            triggeredBy: event.eventType,
+            requestedAt: event.createdAt,
+            idempotencyKey: event.idempotencyKey,
+          },
+          { jobId: analyticsJobId },
+        );
+      }
       return job.id ?? jobId;
+    },
+
+    async publishAnalyticsRefresh(payload: AnalyticsJobPayload): Promise<string> {
+      const analyticsJobId = deriveDeterministicJobId(payload.idempotencyKey, 'analytics');
+      const job = await analytics.add('refresh-tenant-analytics', payload, {
+        jobId: analyticsJobId,
+      });
+      return job.id ?? analyticsJobId;
     },
 
     async publishWorkflowEvent(event: OutboxJobPayload): Promise<string> {
@@ -253,6 +290,7 @@ export function createWorkerQueues(redisUrl: string, prefix: string): WorkerQueu
         notifications.close(),
         workflows.close(),
         webhooks.close(),
+        analytics.close(),
         deadLetter.close(),
         healthClient.quit(),
       ]);

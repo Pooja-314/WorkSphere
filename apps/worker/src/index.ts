@@ -5,7 +5,11 @@ import { createWorkerLogger } from './lib/logger.js';
 import { WorkerDbClient } from './db/workerDb.js';
 import { createWorkerQueues } from './queues/bullmq.js';
 import { OutboxRelay } from './outbox/outbox.relay.js';
-import { createDomainEventWorker, DomainEventProcessor } from './consumers/domainEvent.consumer.js';
+import {
+  createDomainEventWorker,
+  DomainEventProcessor,
+  RedisRealtimeEventPublisher,
+} from './consumers/domainEvent.consumer.js';
 import { createWorkerMailer } from './workflows/workflow.mailer.js';
 import { createWorkflowWorker, WorkflowProcessor } from './workflows/workflow.processor.js';
 import {
@@ -14,6 +18,11 @@ import {
   WebhookProcessor,
 } from './webhooks/webhook.processor.js';
 import { OverdueTaskScanner } from './webhooks/overdue.scanner.js';
+import { DueReminderScanner } from './reminders/dueReminder.scanner.js';
+import {
+  AnalyticsRefreshProcessor,
+  createAnalyticsWorker,
+} from './analytics/analytics.processor.js';
 
 dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
 
@@ -41,7 +50,8 @@ async function main(): Promise<void> {
     logger,
   );
 
-  const processor = new DomainEventProcessor(db, logger);
+  const realtimePublisher = new RedisRealtimeEventPublisher(env.REDIS_URL, logger);
+  const processor = new DomainEventProcessor(db, logger, undefined, realtimePublisher);
   const consumer = createDomainEventWorker({
     redisUrl: env.REDIS_URL,
     queuePrefix: env.BULLMQ_QUEUE_PREFIX,
@@ -88,6 +98,35 @@ async function main(): Promise<void> {
     logger,
   );
 
+  const dueReminderScanner = new DueReminderScanner(
+    db,
+    {
+      intervalMs: env.OVERDUE_SCAN_INTERVAL_MS,
+      orgLimit: env.OVERDUE_SCAN_ORG_LIMIT,
+      redisUrl: env.REDIS_URL,
+      redisKeyPrefix: env.BULLMQ_QUEUE_PREFIX,
+    },
+    logger,
+  );
+
+  const analyticsProcessor = new AnalyticsRefreshProcessor(db, logger, {
+    redisUrl: env.REDIS_URL,
+    redisKeyPrefix: env.BULLMQ_QUEUE_PREFIX,
+    realtimePublisher,
+  });
+  const analyticsWorker = createAnalyticsWorker({
+    redisUrl: env.REDIS_URL,
+    queuePrefix: env.BULLMQ_QUEUE_PREFIX,
+    processor: analyticsProcessor,
+    logger,
+  });
+
+  consumer.on('completed', (job) => {
+    if (job?.data?.organizationId) {
+      dueReminderScanner.registerOrganization(job.data.organizationId);
+    }
+  });
+
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
     if (shuttingDown) {
@@ -96,11 +135,15 @@ async function main(): Promise<void> {
     shuttingDown = true;
     logger.info({ signal }, 'Shutting down WorkSphere worker gracefully');
     try {
+      await dueReminderScanner.stop();
       await overdueScanner.stop();
+      await analyticsWorker.close();
+      await analyticsProcessor.close();
       await consumer.close();
       await workflowWorker.close();
       await webhookWorker.close();
       await relay.stop();
+      await realtimePublisher.close();
       await queues.close();
       await db.close();
       logger.info('WorkSphere worker shutdown complete');
@@ -116,6 +159,7 @@ async function main(): Promise<void> {
 
   relay.start();
   overdueScanner.start();
+  dueReminderScanner.start();
   logger.info(
     {
       pollIntervalMs: env.OUTBOX_POLL_INTERVAL_MS,

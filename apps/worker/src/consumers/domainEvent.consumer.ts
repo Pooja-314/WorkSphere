@@ -1,4 +1,5 @@
 import { UnrecoverableError, Worker, type Job } from 'bullmq';
+import { Redis } from 'ioredis';
 import type { Logger } from 'pino';
 import type { WorkerDbClient } from '../db/workerDb.js';
 import {
@@ -31,6 +32,72 @@ export interface DomainEventProcessResult {
   status: EventProcessStatus;
   createdCount: number;
   duplicateCount: number;
+}
+
+export interface SanitizedRealtimeDomainEvent {
+  eventId: string;
+  organizationId: string;
+  eventType: string;
+  entityType: string;
+  entityId: string;
+  occurredAt: string;
+}
+
+export interface RealtimeEventPublisher {
+  publish(event: SanitizedRealtimeDomainEvent): Promise<void>;
+  close?(): Promise<void>;
+}
+
+export function realtimeOrgEventsChannel(organizationId: string): string {
+  return `worksphere:org:${organizationId}:events`;
+}
+
+/**
+ * Best-effort cross-process Redis Pub/Sub publisher for sanitized tenant-scoped
+ * real-time domain events. Always invoked AFTER durable PostgreSQL processing;
+ * never replaces the transactional outbox.
+ */
+export class RedisRealtimeEventPublisher implements RealtimeEventPublisher {
+  private readonly redis: Redis;
+
+  constructor(
+    redisUrl: string,
+    private readonly logger?: Logger,
+  ) {
+    this.redis = new Redis(redisUrl, {
+      maxRetriesPerRequest: 1,
+      enableReadyCheck: false,
+      lazyConnect: true,
+    });
+    this.redis.on('error', (error: Error) => {
+      this.logger?.warn(
+        { error: error.message.slice(0, 200) },
+        'Realtime Redis Pub/Sub publisher connection error',
+      );
+    });
+  }
+
+  public async publish(event: SanitizedRealtimeDomainEvent): Promise<void> {
+    // Strictly allowlist only non-PII, non-secret metadata fields
+    const sanitized: SanitizedRealtimeDomainEvent = {
+      eventId: event.eventId,
+      organizationId: event.organizationId,
+      eventType: event.eventType,
+      entityType: event.entityType,
+      entityId: event.entityId,
+      occurredAt: event.occurredAt,
+    };
+    const channel = realtimeOrgEventsChannel(sanitized.organizationId);
+    await this.redis.publish(channel, JSON.stringify(sanitized));
+  }
+
+  public async close(): Promise<void> {
+    try {
+      await this.redis.quit();
+    } catch {
+      this.redis.disconnect();
+    }
+  }
 }
 
 interface ResolvedNotificationIntent {
@@ -196,6 +263,8 @@ const SUPPORTED_NOTIFICATION_EVENTS = new Set<string>([
   'attachment.uploaded',
 ]);
 
+const REALTIME_FANOUT_ONLY_EVENTS = new Set<string>(['task.due_soon', 'task.overdue']);
+
 export class DomainEventProcessor {
   private readonly repo: WorkerNotificationRepository;
 
@@ -203,13 +272,42 @@ export class DomainEventProcessor {
     private readonly db: WorkerDbClient,
     private readonly logger?: Logger,
     repo?: WorkerNotificationRepository,
+    private readonly realtimePublisher?: RealtimeEventPublisher,
   ) {
     this.repo = repo ?? new WorkerNotificationRepository();
   }
 
+  private async fanOutRealtimeEvent(envelope: ValidatedOutboxEnvelope): Promise<void> {
+    if (!this.realtimePublisher) {
+      return;
+    }
+    try {
+      await this.realtimePublisher.publish({
+        eventId: envelope.outboxEventId,
+        organizationId: envelope.organizationId,
+        eventType: envelope.eventType,
+        entityType: envelope.aggregateType,
+        entityId: envelope.aggregateId,
+        occurredAt: envelope.createdAt,
+      });
+    } catch (error) {
+      // Best-effort fan-out: durable PostgreSQL processing has already committed
+      this.logger?.warn(
+        {
+          organizationId: envelope.organizationId,
+          outboxEventId: envelope.outboxEventId,
+          eventType: envelope.eventType,
+          error: error instanceof Error ? error.message.slice(0, 200) : String(error),
+        },
+        'Failed to publish sanitized real-time domain event to Redis Pub/Sub',
+      );
+    }
+  }
+
   /**
    * Validates, authorizes (via live PostgreSQL tenant & membership checks),
-   * and idempotently persists notifications for a single domain event.
+   * and idempotently persists notifications for a single domain event, then
+   * fans out a sanitized tenant-scoped real-time event to Redis Pub/Sub.
    */
   public async processEvent(rawEnvelope: unknown): Promise<DomainEventProcessResult> {
     const parsedEnvelope = outboxJobEnvelopeSchema.safeParse(rawEnvelope);
@@ -218,7 +316,11 @@ export class DomainEventProcessor {
     }
     const envelope = parsedEnvelope.data;
 
-    if (NON_NOTIFICATION_EVENT_TYPES.has(envelope.eventType)) {
+    if (
+      NON_NOTIFICATION_EVENT_TYPES.has(envelope.eventType) ||
+      REALTIME_FANOUT_ONLY_EVENTS.has(envelope.eventType)
+    ) {
+      await this.fanOutRealtimeEvent(envelope);
       return { status: 'NO_ACTION', createdCount: 0, duplicateCount: 0 };
     }
 
@@ -237,66 +339,78 @@ export class DomainEventProcessor {
 
     const intent = parseIntent(envelope);
     if (!intent) {
+      await this.fanOutRealtimeEvent(envelope);
       return { status: 'NO_ACTION', createdCount: 0, duplicateCount: 0 };
     }
 
-    return this.db.withTenantTx(envelope.organizationId, async (client) => {
-      // Never trust payload task/recipient IDs blindly: verify task belongs to org
-      const taskCtx = await this.repo.findTaskContext(
-        client,
-        envelope.organizationId,
-        intent.taskId,
-      );
-      if (!taskCtx) {
-        return { status: 'SKIPPED_RESOURCE_MISSING', createdCount: 0, duplicateCount: 0 };
-      }
-
-      const recipientUserId =
-        intent.explicitRecipientId !== undefined ? intent.explicitRecipientId : taskCtx.assignee_id;
-
-      // Do not notify if unassigned or if actor is notifying themselves
-      if (!recipientUserId || recipientUserId === intent.actorId) {
-        return { status: 'NO_ACTION', createdCount: 0, duplicateCount: 0 };
-      }
-
-      // Verify recipient holds an active membership in this exact organization
-      const activeMember = await this.repo.isActiveOrgMember(
-        client,
-        envelope.organizationId,
-        recipientUserId,
-      );
-      if (!activeMember) {
-        this.logger?.warn(
-          {
-            organizationId: envelope.organizationId,
-            outboxEventId: envelope.outboxEventId,
-            eventType: envelope.eventType,
-            correlationId: envelope.correlationId,
-          },
-          'Skipping notification for inactive or cross-organization recipient',
+    const processResult = await this.db.withTenantTx<DomainEventProcessResult>(
+      envelope.organizationId,
+      async (client) => {
+        // Never trust payload task/recipient IDs blindly: verify task belongs to org
+        const taskCtx = await this.repo.findTaskContext(
+          client,
+          envelope.organizationId,
+          intent.taskId,
         );
-        return { status: 'SKIPPED_INVALID_RECIPIENT', createdCount: 0, duplicateCount: 0 };
-      }
+        if (!taskCtx) {
+          return { status: 'SKIPPED_RESOURCE_MISSING', createdCount: 0, duplicateCount: 0 };
+        }
 
-      const { title, body } = intent.buildMessage(taskCtx.title);
-      const deliveryIdempotencyKey = `in_app:${envelope.idempotencyKey}:${recipientUserId}`;
+        const recipientUserId =
+          intent.explicitRecipientId !== undefined
+            ? intent.explicitRecipientId
+            : taskCtx.assignee_id;
 
-      const result = await this.repo.createNotificationIdempotently(client, {
-        organizationId: envelope.organizationId,
-        recipientUserId,
-        idempotencyKey: deliveryIdempotencyKey,
-        type: intent.type,
-        title,
-        body,
-        metadata: intent.metadata,
-      });
+        // Do not notify if unassigned or if actor is notifying themselves
+        if (!recipientUserId || recipientUserId === intent.actorId) {
+          return { status: 'NO_ACTION', createdCount: 0, duplicateCount: 0 };
+        }
 
-      if (!result.created) {
-        return { status: 'DUPLICATE', createdCount: 0, duplicateCount: 1 };
-      }
+        // Verify recipient holds an active membership in this exact organization
+        const activeMember = await this.repo.isActiveOrgMember(
+          client,
+          envelope.organizationId,
+          recipientUserId,
+        );
+        if (!activeMember) {
+          this.logger?.warn(
+            {
+              organizationId: envelope.organizationId,
+              outboxEventId: envelope.outboxEventId,
+              eventType: envelope.eventType,
+              correlationId: envelope.correlationId,
+            },
+            'Skipping notification for inactive or cross-organization recipient',
+          );
+          return { status: 'SKIPPED_INVALID_RECIPIENT', createdCount: 0, duplicateCount: 0 };
+        }
 
-      return { status: 'PROCESSED', createdCount: 1, duplicateCount: 0 };
-    });
+        const { title, body } = intent.buildMessage(taskCtx.title);
+        const deliveryIdempotencyKey = `in_app:${envelope.idempotencyKey}:${recipientUserId}`;
+
+        const result = await this.repo.createNotificationIdempotently(client, {
+          organizationId: envelope.organizationId,
+          recipientUserId,
+          idempotencyKey: deliveryIdempotencyKey,
+          type: intent.type,
+          title,
+          body,
+          metadata: intent.metadata,
+        });
+
+        if (!result.created) {
+          return { status: 'DUPLICATE', createdCount: 0, duplicateCount: 1 };
+        }
+
+        return { status: 'PROCESSED', createdCount: 1, duplicateCount: 0 };
+      },
+    );
+
+    if (processResult.status === 'PROCESSED' || processResult.status === 'NO_ACTION') {
+      await this.fanOutRealtimeEvent(envelope);
+    }
+
+    return processResult;
   }
 }
 
