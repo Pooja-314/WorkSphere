@@ -39,6 +39,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Build shared-types workspace
+        run: npm run build -w @worksphere/shared-types
+
       - name: Validate Prisma schema
         run: npm run prisma:validate
 
@@ -86,6 +89,19 @@ jobs:
           --health-timeout=3s
           --health-retries=10
 
+      minio:
+        image: pgsty/minio@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
+        env:
+          MINIO_ROOT_USER: worksphere_ci_minio
+          MINIO_ROOT_PASSWORD: ci_ephemeral_minio_password
+        ports:
+          - 9000:9000
+        options: >-
+          --health-cmd="curl -fsS http://127.0.0.1:9000/minio/health/live"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -101,6 +117,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Build shared-types workspace
+        run: npm run build -w @worksphere/shared-types
 
       - name: Generate ephemeral CI role passwords and secrets
         run: |
@@ -133,6 +152,12 @@ jobs:
             echo "DATABASE_AUTH_URL=postgresql://worksphere_authenticator:${AUTH_PW}@127.0.0.1:5432/worksphere?schema=public"
             echo "DATABASE_PLATFORM_AUDIT_URL=postgresql://worksphere_platform_auditor:${AUDITOR_PW}@127.0.0.1:5432/worksphere?schema=public"
             echo "REDIS_URL=redis://127.0.0.1:6379"
+            echo "STORAGE_ENDPOINT=http://127.0.0.1:9000"
+            echo "STORAGE_REGION=us-east-1"
+            echo "STORAGE_BUCKET=worksphere-attachments"
+            echo "STORAGE_ACCESS_KEY=worksphere_ci_minio"
+            echo "STORAGE_SECRET_KEY=ci_ephemeral_minio_password"
+            echo "STORAGE_FORCE_PATH_STYLE=true"
             echo "NODE_ENV=test"
             echo "LOG_LEVEL=silent"
             echo "CORS_ORIGINS=http://localhost:3000"
