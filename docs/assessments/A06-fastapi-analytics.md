@@ -81,3 +81,41 @@ Executed via `pytest -v tests` in `apps/analytics`:
   11. `test_empty_boundary_payloads`
   12. `test_invalid_payload_validation_returns_422`
   13. `test_openapi_schema_verification`
+
+---
+
+## 7. Sample Payloads & Performance Benchmark
+
+### Sample Request & Response Payloads
+
+Schema-exact synthetic request and response JSON pairs for all four analytics endpoints are checked into `apps/analytics/samples/`:
+
+| Endpoint                                  | Request Sample                                         | Response Sample                                         |
+| ----------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------- |
+| `POST /api/v1/analytics/project-health`   | `apps/analytics/samples/project_health_request.json`   | `apps/analytics/samples/project_health_response.json`   |
+| `POST /api/v1/analytics/workload`         | `apps/analytics/samples/workload_request.json`         | `apps/analytics/samples/workload_response.json`         |
+| `POST /api/v1/analytics/cycle-time`       | `apps/analytics/samples/cycle_time_request.json`       | `apps/analytics/samples/cycle_time_response.json`       |
+| `POST /api/v1/analytics/delivery-summary` | `apps/analytics/samples/delivery_summary_request.json` | `apps/analytics/samples/delivery_summary_response.json` |
+
+### Performance Benchmark (`apps/analytics/benchmark.py`)
+
+`apps/analytics/benchmark.py` generates **1,000 synthetic `TaskSnapshot` records** per request and measures `mean`, `p50`, `p95`, `min`, `max` latency (ms) and throughput (`req/s`) across all four endpoints (`--mode testclient` via FastAPI `TestClient` by default, or `--mode direct` for in-process Pydantic JSON validation + analytics engine + JSON serialization in loopback-restricted sandboxes).
+
+```bash
+# Default FastAPI TestClient mode (no live server required)
+python apps/analytics/benchmark.py
+
+# Direct in-process mode (for loopback-restricted CI/sandbox environments)
+python apps/analytics/benchmark.py --mode direct
+```
+
+Measured output (`1,000` tasks/request, `25` measured iterations, `3` warmup iterations, Python 3.13.1, `--mode direct`):
+
+| Endpoint                             | Mean (ms) | p50 (ms) | p95 (ms) | Min (ms) | Max (ms) | Throughput (req/s) |
+| ------------------------------------ | --------: | -------: | -------: | -------: | -------: | -----------------: |
+| `/api/v1/analytics/project-health`   |     30.75 |    31.82 |    35.17 |    20.66 |    36.53 |              32.52 |
+| `/api/v1/analytics/workload`         |     34.75 |    34.04 |    36.80 |     9.71 |    86.16 |              28.78 |
+| `/api/v1/analytics/cycle-time`       |     32.08 |    33.08 |    37.79 |    23.99 |    39.67 |              31.17 |
+| `/api/v1/analytics/delivery-summary` |    150.55 |   146.57 |   180.74 |   109.75 |   206.36 |               6.64 |
+
+> Note: `/api/v1/analytics/delivery-summary` has higher per-request latency because it projects `TaskSnapshot` records into `worksphere_processor.TaskActivityRecord` events and runs `StreamingMetricsAggregator` for metric parity with Assessment 05.

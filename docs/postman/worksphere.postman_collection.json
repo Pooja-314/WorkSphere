@@ -403,6 +403,31 @@
           }
         }
       ]
+    },
+    {
+      "name": "Analytics",
+      "item": [
+        {
+          "name": "Get Organization Analytics Overview (FastAPI Proxy)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Backed by FastAPI analytics', () => pm.expect(body.source).to.eql('fastapi-analytics'));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/v1/organizations/{{orgId}}/analytics/overview"
+          }
+        }
+      ]
     }
   ]
 }

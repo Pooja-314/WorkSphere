@@ -21,7 +21,7 @@ Worker OutboxRelay (worksphere_app)
 
 ## 2. Security & Least-Privilege Guarantees
 
-- **Exclusive `worksphere_app` Runtime Role**: [env.ts](file:///c:/Users/LENOVO/OneDrive/Desktop/WorkSphere/apps/worker/src/config/env.ts) strictly rejects `worksphere_bootstrap`, `worksphere_admin`, `worksphere_auth_definer`, `worksphere_authenticator`, `worksphere_platform_auditor`, and `postgres`.
+- **Exclusive `worksphere_app` Runtime Role**: [`apps/worker/src/config/env.ts`](../../apps/worker/src/config/env.ts) strictly rejects `worksphere_bootstrap`, `worksphere_admin`, `worksphere_auth_definer`, `worksphere_authenticator`, `worksphere_platform_auditor`, and `postgres`.
 - **Hardened Org-ID Discovery (Migration 0004)**: `private.outbox_list_pending_org_ids(p_limit, p_max_attempts)` is owned by `worksphere_auth_definer` with `SET search_path = pg_catalog`, `EXECUTE` granted exclusively to `worksphere_app`, and column-level `SELECT (organization_id, status, attempts, created_at)` only on `public.outbox_events` — returning **zero payloads, event IDs, or correlation IDs**.
 - **Tenant Isolation (`FORCE RLS`)**: Every outbox claim and status update runs inside `WorkerDbClient.withTenantTx(organizationId)` with `SET LOCAL app.current_org_id`.
 - **Credential Redaction**: Structured Pino logs and persisted `outbox_events.last_error` redact PostgreSQL/Redis connection strings and secrets.

@@ -6,13 +6,13 @@ WorkSphere deploys behind **Caddy 2** (`infra/deploy/Caddyfile`) as the sole pub
 
 ### Reverse Proxy Routing (`infra/deploy/Caddyfile`)
 
-| Public Path    | Upstream Service | Notes                                                                             |
-| -------------- | ---------------- | --------------------------------------------------------------------------------- |
-| `/api/*`       | `api:4000`       | Express v5 API with active `/healthz` upstream health probe                       |
-| `/healthz`     | `api:4000`       | Liveness probe for uptime monitors and CI/CD deploy gates                         |
-| `/readyz`      | `api:4000`       | Readiness probe verifying PostgreSQL connectivity across runtime pools            |
-| `/analytics/*` | `analytics:8000` | Strips `/analytics` prefix (`handle_path`); protected by `INTERNAL_SERVICE_TOKEN` |
-| `/*`           | `web:3000`       | Next.js standalone frontend                                                       |
+| Public Path    | Upstream Service | Notes                                                                              |
+| -------------- | ---------------- | ---------------------------------------------------------------------------------- |
+| `/api/*`       | `api:4000`       | Express v5 API with active `/health` upstream health probe                         |
+| `/health`      | `api:4000`       | Liveness probe for uptime monitors and CI/CD deploy gates                          |
+| `/ready`       | `api:4000`       | Readiness probe verifying PostgreSQL connectivity across runtime pools             |
+| `/analytics/*` | `analytics:8000` | Strips `/analytics` prefix (`handle_path`); protected by `ANALYTICS_SERVICE_TOKEN` |
+| `/*`           | `web:3000`       | Next.js standalone frontend                                                        |
 
 ### Publicly Blocked Services
 
@@ -30,11 +30,11 @@ Caddy enforces automatic HTTPS TLS (Let's Encrypt in production, internal CA on 
 
 ## 2. Zero-Downtime Release & Migration Sequence
 
-1. **Pre-Release Snapshot:** Run `./infra/deploy/backup-db.sh` (automated in `.github/workflows/release.yml` before production rollout).
-2. **Pull Pinned Immutable Images:** Pull `ghcr.io/<owner>/worksphere-{api,worker,analytics,web}:<tag>`.
+1. **Pre-Release Snapshot:** Run `./infra/deploy/backup-db.sh` with `PG*` variables sourced from `.env.production` (automated in `.github/workflows/release.yml` before production rollout).
+2. **Pull Pinned Immutable Images:** Pull `ghcr.io/<owner>/worksphere/{api,worker,analytics,web}:<tag>`.
 3. **Apply Backward-Compatible Migrations:** Run `npx prisma migrate deploy` as `worksphere_admin` (`DATABASE_MIGRATION_URL`), followed by `02-apply-definer-ownership.sql` when any `private.*` function is added or modified.
 4. **Roll Out Application Containers:** `docker compose --env-file .env.production -f infra/docker/docker-compose.yml up -d --remove-orphans`.
-5. **Post-Deploy Health Gate:** Verify HTTP `200` on `/healthz`, `/readyz`, `/analytics/health`, and `/`.
+5. **Post-Deploy Health Gate:** Verify HTTP `200` on `/health`, `/ready`, `/analytics/health`, and `/`.
 6. **Automatic or Manual Rollback:** On gate failure, `.github/workflows/release.yml` executes the `rollback` job targeting `PROD_LAST_KNOWN_GOOD_TAG` (or explicit `rollback_tag`).
 
 ## 3. Automated Backup & Restore Verification

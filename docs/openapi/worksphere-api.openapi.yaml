@@ -54,6 +54,8 @@ tags:
     description: Tenant-isolated Server-Sent Events (SSE) live update stream
   - name: Billing
     description: Sandbox billing subscription status, checkout intent, and signed inbound webhooks
+  - name: Analytics
+    description: Tenant-scoped delivery, workload, and project-health telemetry computed via FastAPI analytics service
   - name: Audit Logs
     description: Append-only tenant audit logs and platform-wide audit logs
   - name: Documentation
@@ -484,6 +486,23 @@ paths:
           description: Service and database pools are ready
         '503':
           description: Database dependency unavailable
+
+  /metrics:
+    get:
+      tags: [Health]
+      summary: Internal bounded-cardinality operational metrics (loopback or X-Service-Token only; not exposed publicly by Caddy)
+      parameters:
+        - name: X-Service-Token
+          in: header
+          required: false
+          description: Required for non-loopback internal scrapers (matched via constant-time comparison against ANALYTICS_SERVICE_TOKEN).
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Operational metrics snapshot (uptime, memory, HTTP status classes, latency aggregates)
+        '403':
+          description: Caller is neither loopback nor authorized via X-Service-Token
 
   # ===========================================================================
   # Documentation
@@ -1963,3 +1982,150 @@ paths:
           description: Paginated platform audit logs
         '403':
           $ref: '#/components/responses/Forbidden'
+
+  /api/v1/organizations/{orgId}/analytics/overview:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+    get:
+      tags: [Analytics]
+      summary: Get tenant-scoped delivery, workload, and project-health analytics
+      description: >-
+        Queries RLS-scoped projects and tasks for the organization from PostgreSQL and delegates
+        analytics calculations to the FastAPI analytics microservice (`/api/v1/analytics/delivery-summary`,
+        `/api/v1/analytics/workload`, and `/api/v1/analytics/project-health`) using server-to-server
+        `X-Service-Token` authentication. Fails closed with HTTP 502 when the upstream analytics service
+        is unavailable. Requires verified organization membership (`org:read` permission).
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Aggregated FastAPI analytics overview for the organization
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - source
+                  - organizationId
+                  - deliverySummary
+                  - workload
+                  - projectHealth
+                properties:
+                  source:
+                    type: string
+                    enum: [fastapi-analytics]
+                  organizationId:
+                    type: string
+                    format: uuid
+                  deliverySummary:
+                    type: object
+                    properties:
+                      organization_id: { type: string, format: uuid }
+                      window_days: { type: integer }
+                      total_tasks: { type: integer }
+                      completed_tasks: { type: integer }
+                      completed_in_window: { type: integer }
+                      velocity_per_day: { type: number }
+                      completion_rate: { type: number }
+                      overdue_count: { type: integer }
+                      overdue_rate: { type: number }
+                      on_time_delivery_rate: { type: number }
+                      avg_cycle_time_hours: { type: number, nullable: true }
+                      status_breakdown:
+                        type: object
+                        additionalProperties: { type: integer }
+                  workload:
+                    type: object
+                    properties:
+                      organization_id: { type: string, format: uuid }
+                      total_open_tasks: { type: integer }
+                      unassigned_open_tasks: { type: integer }
+                      overloaded_assignee_count: { type: integer }
+                      average_open_tasks_per_assignee: { type: number }
+                      max_open_tasks: { type: integer }
+                      workload_imbalance_ratio: { type: number }
+                  projectHealth:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        projectId: { type: string, format: uuid }
+                        projectName: { type: string }
+                        projectStatus: { type: string }
+                        updatedAt: { type: string, format: date-time }
+                        health:
+                          type: object
+                          properties:
+                            organization_id: { type: string, format: uuid }
+                            project_id: { type: string, format: uuid }
+                            health_score: { type: number }
+                            risk_level: { type: string }
+                            total_tasks: { type: integer }
+                            completed_tasks: { type: integer }
+                            open_tasks: { type: integer }
+                            blocked_tasks: { type: integer }
+                            overdue_tasks: { type: integer }
+                            completion_rate: { type: number }
+                            overdue_rate: { type: number }
+                            blocked_rate: { type: number }
+                            risk_factors:
+                              type: array
+                              items: { type: string }
+              example:
+                source: fastapi-analytics
+                organizationId: 20000000-0000-4000-8000-000000000001
+                deliverySummary:
+                  organization_id: 20000000-0000-4000-8000-000000000001
+                  window_days: 14
+                  total_tasks: 2
+                  completed_tasks: 0
+                  completed_in_window: 0
+                  velocity_per_day: 0
+                  completion_rate: 0
+                  overdue_count: 0
+                  overdue_rate: 0
+                  on_time_delivery_rate: 1
+                  avg_cycle_time_hours: null
+                  status_breakdown: { IN_PROGRESS: 1, TODO: 1 }
+                workload:
+                  organization_id: 20000000-0000-4000-8000-000000000001
+                  total_open_tasks: 2
+                  unassigned_open_tasks: 0
+                  overloaded_assignee_count: 0
+                  average_open_tasks_per_assignee: 2
+                  max_open_tasks: 2
+                  workload_imbalance_ratio: 1
+                projectHealth:
+                  - projectId: 40000000-0000-4000-8000-000000000001
+                    projectName: Alpha Q1 Launch
+                    projectStatus: ACTIVE
+                    updatedAt: '2026-12-06T00:00:00.000Z'
+                    health:
+                      organization_id: 20000000-0000-4000-8000-000000000001
+                      project_id: 40000000-0000-4000-8000-000000000001
+                      health_score: 85
+                      risk_level: LOW
+                      total_tasks: 2
+                      completed_tasks: 0
+                      open_tasks: 2
+                      blocked_tasks: 0
+                      overdue_tasks: 0
+                      completion_rate: 0
+                      overdue_rate: 0
+                      blocked_rate: 0
+                      risk_factors: []
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '502':
+          description: Upstream FastAPI analytics service unavailable or returned non-2xx
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              example:
+                error:
+                  code: ANALYTICS_SERVICE_UNAVAILABLE
+                  message: Analytics service is currently unavailable
+                  requestId: 3281b9b5-4474-4b88-bc37-257bf110c20b

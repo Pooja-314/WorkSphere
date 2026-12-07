@@ -6,13 +6,14 @@ Triggered on every `push` and `pull_request` targeting `main` and `feat/**`, wit
 
 ### Pipeline Jobs
 
-| Job             | Dependencies                   | Gates Enforced                                                                                                                                                                     |
-| --------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `node-quality`  | —                              | `npm ci`, `npm run prisma:validate`, `npm run format:check`, `npm run lint`, `npm run typecheck`, `npm run build`                                                                  |
-| `node-tests`    | —                              | Ephemeral PostgreSQL 16 + Redis 7 service containers, `01-init-roles.sh`, `prisma migrate deploy`, `02-apply-definer-ownership.sql`, `db:seed`, `test:db`, worker tests, API tests |
-| `python-tests`  | —                              | Python 3.12, installs `packages/python-processor` and `apps/analytics`, `ruff check`, `pytest` for both suites                                                                     |
-| `security-scan` | —                              | `npm audit --audit-level=high`, regex secret-pattern scan across tracked files, Hadolint error-gate on all 4 Dockerfiles                                                           |
-| `docker-build`  | `node-quality`, `python-tests` | Matrix BuildKit builds (`api`, `worker`, `analytics`, `web`) with GitHub Actions layer caching (`cache-from: type=gha`, `mode=max`)                                                |
+| Job             | Dependencies                   | Gates Enforced                                                                                                                                                                                           |
+| --------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `node-quality`  | —                              | `npm ci`, `npm run prisma:validate`, `npm run format:check`, `npm run lint`, `npm run typecheck`, `npm run build`                                                                                        |
+| `node-tests`    | —                              | Ephemeral PostgreSQL 16 + Redis 7 service containers, `01-init-roles.sh`, `prisma migrate deploy`, `02-apply-definer-ownership.sql`, `db:seed`, `test:db`, worker tests, API tests, Web Vitest/RTL tests |
+| `python-tests`  | —                              | Python 3.12, installs `packages/python-processor` and `apps/analytics`, `ruff check`, `pip-audit`, `pytest` for both suites                                                                              |
+| `security-scan` | —                              | `npm audit --audit-level=high`, regex secret-pattern scan across tracked files, Hadolint error-gate on all 4 Dockerfiles                                                                                 |
+| `docker-build`  | `node-quality`, `python-tests` | Matrix BuildKit builds (`api`, `worker`, `analytics`, `web`) with `NEXT_PUBLIC_*` build args and GitHub Actions layer caching (`cache-from: type=gha`, `mode=max`)                                       |
+| `e2e-tests`     | `node-quality`, `python-tests` | Live PostgreSQL 16 + Redis 7 + MinIO + API + Worker + FastAPI + Next.js production server, Playwright Chromium E2E suite (16 tests), HTML report artifact upload                                         |
 
 ### Ephemeral Credential Isolation in CI
 
@@ -25,18 +26,18 @@ Triggered on semantic version tags (`v*.*.*`) or manual `workflow_dispatch` (sup
 ### Release Stages
 
 1. **`publish-images`:**
-   - Authenticates to GitHub Container Registry (`ghcr.io`) using scoped `GITHUB_TOKEN` (`packages: write`).
-   - Builds and pushes all 4 multi-stage images (`worksphere-api`, `worksphere-worker`, `worksphere-analytics`, `worksphere-web`) tagged with both the immutable release tag and `sha-<commit>`.
+   - Authenticates to GitHub Container Registry (`ghcr.io`) using scoped `GITHUB_TOKEN` (`packages: write`) and normalizes uppercase GitHub owner names to lowercase.
+   - Builds and pushes all 4 multi-stage images (`worksphere/api`, `worksphere/worker`, `worksphere/analytics`, `worksphere/web`) tagged with both the immutable release tag and `sha-<commit>`.
 2. **`deploy-staging` (`environment: staging`):**
-   - Pulls the immutable release tag on the staging host and restarts services with `docker compose --env-file .env.staging -f infra/docker/docker-compose.yml up -d --remove-orphans`.
-   - Runs an automated post-deploy health-check gate probing `/healthz`, `/readyz`, `/analytics/health`, and `/` with bounded retries (`--retry 5 --retry-delay 5`). Production deployment is blocked if any probe fails.
+   - Pulls the immutable release tag on the staging host, runs `npx prisma migrate deploy`, and restarts services with `docker compose --env-file .env.staging -f infra/docker/docker-compose.yml up -d --remove-orphans`.
+   - Runs an automated post-deploy health-check gate probing `/health`, `/ready`, `/analytics/health`, and `/` with bounded retries (`--retry 5 --retry-delay 5`). Production deployment is blocked if any probe fails.
 3. **`deploy-production` (`environment: production`):**
    - Protected by GitHub Environments required reviewers (manual approval gate).
-   - Executes `./infra/deploy/backup-db.sh` prior to rollout so a verified point-in-time PostgreSQL snapshot exists before any container or schema change.
-   - Rolls out the exact staging-verified image tag and runs the production health-check gate.
+   - Validates prerequisites, sources `.env.production` inside an isolated subshell to supply `PG*` variables without echoing credentials, and executes `./infra/deploy/backup-db.sh` prior to rollout so a SHA-256 verified point-in-time PostgreSQL snapshot exists before any schema or container change.
+   - Pulls the exact staging-verified image tag, executes `npx prisma migrate deploy`, rolls out application services, and runs the production health-check gate (`/health`, `/ready`, `/analytics/health`, `/`).
 4. **`rollback` (`environment: production`):**
    - Triggered automatically when `deploy-production` fails (`needs.deploy-production.result == 'failure'`) or manually via `workflow_dispatch` with `rollback_tag`.
-   - Re-deploys the last known-good tag (`inputs.rollback_tag || vars.PROD_LAST_KNOWN_GOOD_TAG`) and verifies `/healthz`, `/readyz`, and `/` recovery.
+   - Re-deploys the last known-good tag (`inputs.rollback_tag || vars.PROD_LAST_KNOWN_GOOD_TAG`) and verifies `/health`, `/ready`, `/analytics/health`, and `/` recovery.
 
 ## 3. Branch Protection & Merge Policy
 

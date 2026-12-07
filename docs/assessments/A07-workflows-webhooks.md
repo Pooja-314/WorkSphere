@@ -17,7 +17,7 @@ Phase 4 Batch 4C implements WorkSphere's organization-scoped workflow automation
 
 ## 3. Safe Deterministic Condition Evaluation
 
-User-defined conditions are validated strictly via Zod and evaluated by [workflow.evaluator.ts](file:///c:/Users/LENOVO/OneDrive/Desktop/WorkSphere/apps/worker/src/workflows/workflow.evaluator.ts) with **zero `eval`, zero arbitrary JS, and zero dynamic expressions**:
+User-defined conditions are validated strictly via Zod and evaluated by [`apps/worker/src/workflows/workflow.evaluator.ts`](../../apps/worker/src/workflows/workflow.evaluator.ts) with **zero `eval`, zero arbitrary JS, and zero dynamic expressions**:
 
 - `match`: `'ALL'` or `'ANY'`
 - `rules`: up to 10 structured items using allowlisted fields (`status`, `priority`, `projectId`, `assigneeId`, `newStatus`, `previousStatus`) and allowlisted operators (`eq`, `neq`, `in`, `is_null`, `is_not_null`).

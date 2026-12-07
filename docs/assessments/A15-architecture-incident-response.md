@@ -8,9 +8,9 @@ flowchart TD
 
     subgraph AppPlane ["Application Plane (worksphere_app, internal)"]
         Caddy -->|"/*"| Web["Next.js Web (apps/web :3000)"]
-        Caddy -->|"/api/*, /healthz, /readyz"| API["Express Core API (apps/api :4000)"]
+        Caddy -->|"/api/*, /health, /ready"| API["Express Core API (apps/api :4000)"]
         Caddy -->|"/analytics/*"| Analytics["FastAPI Analytics (apps/analytics :8000)"]
-        API -->|"INTERNAL_SERVICE_TOKEN"| Analytics
+        API -->|"ANALYTICS_SERVICE_TOKEN (JSON task snapshots)"| Analytics
         Worker["Outbox Relay & BullMQ Worker (apps/worker)"]
     end
 
@@ -28,7 +28,6 @@ flowchart TD
     Worker -->|"domain-events / workflows / webhooks / dlq"| Redis
     Worker -->|"SMTP"| Mail
     Worker -->|"SSRF-Guarded HMAC POST"| ExtWebhook["External Webhook Targets"]
-    Analytics -->|"worksphere_app (FORCE RLS)"| PG
 ```
 
 ## 2. Core Multi-Tenant Entity-Relationship Diagram
@@ -118,12 +117,12 @@ sequenceDiagram
 
 ### Scenario 1 — Database Latency Spike
 
-- **Detection & Symptoms:** Elevated p95/p99 latency on `/api/v1/*`, `/readyz` slow or timing out, Pino logs showing high query duration, worker `OutboxRelay` batch durations rising.
+- **Detection & Symptoms:** Elevated p95/p99 latency on `/api/v1/*`, `/ready` slow or timing out, Pino logs showing high query duration, worker `OutboxRelay` batch durations rising.
 - **Triage & Containment:**
-  1. Check `/readyz` and PostgreSQL active queries (`pg_stat_activity` for long-running queries or lock waits on `tasks` / `outbox_events`).
+  1. Check `/ready` and PostgreSQL active queries (`pg_stat_activity` for long-running queries or lock waits on `tasks` / `outbox_events`).
   2. Inspect connection pool saturation across `api` (`worksphere_app`, `worksphere_authenticator`, `worksphere_platform_auditor`) and `worker`.
   3. Identify missing index scans or lock contention (`pg_locks`), terminate runaway ad-hoc queries if any, and temporarily throttle `OUTBOX_BATCH_SIZE` / `OUTBOX_POLL_INTERVAL_MS` to prioritize interactive API traffic.
-- **Recovery & Verification:** Confirm `/readyz` latency returns to `<50ms`, verify zero stuck `IN_PROGRESS` locks, and confirm `outbox_events` `PENDING` backlog drains cleanly.
+- **Recovery & Verification:** Confirm `/ready` latency returns to `<50ms`, verify zero stuck `IN_PROGRESS` locks, and confirm `outbox_events` `PENDING` backlog drains cleanly.
 - **Architectural Safeguards:** Bounded query limits (`limit <= 100`), indexed composite tenant keys `(organization_id, ...)`, `FOR UPDATE SKIP LOCKED` in outbox relay (preventing worker lock contention), and `pg_advisory_xact_lock` scoped strictly per `(orgId, projectId)` or `(orgId, ruleId, eventId)`.
 
 ### Scenario 2 — Redis Outage
@@ -191,3 +190,16 @@ sequenceDiagram
   2. Query tenant-scoped `GET /api/v1/organizations/:orgId/audit-logs` as `OWNER` or `AUDITOR`.
   3. Disable compromised accounts (`users.is_active = false`), revoke active `refresh_tokens`, and rotate `JWT_ACCESS_SECRET` / `WEBHOOK_ENCRYPTION_KEYS` (incrementing `WEBHOOK_ENCRYPTION_ACTIVE_KEY_VERSION` and calling `/reencrypt`) if secret compromise is suspected.
 - **Verification Evidence:** Proven by live `npm run test:db` RLS penetration tests and `apps/api` RBAC/refresh-reuse suites (`docs/assessments/A04-authentication-authorization.md`).
+
+## 5. Executable Incident Drills & Root Cause Analysis (RCA) Index
+
+All 6 handbook scenarios are verified non-destructively via the executable drill harness [`infra/deploy/drills/run-incident-drills.mjs`](../../infra/deploy/drills/run-incident-drills.mjs) (run with `node infra/deploy/drills/run-incident-drills.mjs`). Execution output is archived in [`docs/evidence/incident-drills.log`](../evidence/incident-drills.log).
+
+| Drill ID   | Handbook Scenario                      | RCA Document                                                                                       |
+| ---------- | -------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `DRILL-01` | Database Latency Spike                 | [`docs/incidents/RCA-01-database-latency.md`](../incidents/RCA-01-database-latency.md)             |
+| `DRILL-02` | Redis Outage & Outbox Backoff          | [`docs/incidents/RCA-02-redis-outage.md`](../incidents/RCA-02-redis-outage.md)                     |
+| `DRILL-03` | Duplicate Jobs / Replay Storm          | [`docs/incidents/RCA-03-duplicate-jobs.md`](../incidents/RCA-03-duplicate-jobs.md)                 |
+| `DRILL-04` | External Email Provider Failure        | [`docs/incidents/RCA-04-external-email-failure.md`](../incidents/RCA-04-external-email-failure.md) |
+| `DRILL-05` | Stale Task Updates (409 Conflict)      | [`docs/incidents/RCA-05-stale-task-updates.md`](../incidents/RCA-05-stale-task-updates.md)         |
+| `DRILL-06` | Cross-Tenant Access Denial (FORCE RLS) | [`docs/incidents/RCA-06-cross-tenant-access.md`](../incidents/RCA-06-cross-tenant-access.md)       |
