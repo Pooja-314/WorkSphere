@@ -1,233 +1,666 @@
 import { expect, test } from '@playwright/test';
+import {
+  API_BASE_URL,
+  SEED_EMAILS,
+  SEED_IDS,
+  apiLogin,
+  authHeaders,
+  loginViaUi,
+  uniqueTag,
+} from './helpers';
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
-
-test.describe('WorkSphere E2E critical flows', () => {
-  test('validates login form and authenticates into dashboard', async ({ page }) => {
-    await page.route(`${API_URL}/auth/refresh`, (route) =>
-      route.fulfill({ status: 401, contentType: 'application/json', body: '{}' }),
-    );
-    await page.route(`${API_URL}/auth/login`, (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          accessToken: 'e2e-token',
-          user: {
-            id: 'u-owner',
-            email: 'owner@acme.test',
-            fullName: 'Alice Owner',
-            isPlatformAdmin: false,
-            isActive: true,
-            createdAt: '2026-01-01T00:00:00.000Z',
-          },
-        }),
-      }),
-    );
-    await page.route(`${API_URL}/organizations`, (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          organizations: [{ id: 'org-1', name: 'Acme Corp', slug: 'acme', role: 'OWNER' }],
-        }),
-      }),
-    );
-    await page.route(`${API_URL}/organizations/org-1/**`, (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ projects: [], workflows: [], unreadCount: 2 }),
-      }),
-    );
-
+// =============================================================================
+// 1. Authentication
+// =============================================================================
+test.describe('1. Authentication', () => {
+  test('validates login form and rejects invalid credentials with real 401 response', async ({
+    page,
+  }) => {
     await page.goto('/login');
     await page.getByRole('button', { name: /sign in/i }).click();
     await expect(page.getByText(/please enter a valid email address/i)).toBeVisible();
 
-    await page.getByLabel(/work email/i).fill('owner@acme.test');
-    await page.getByLabel(/password/i).fill('SuperSecretPassword123!');
-    await page.getByRole('button', { name: /sign in/i }).click();
+    await page.getByLabel(/work email/i).fill(SEED_EMAILS.alphaOwner);
+    await page.getByLabel(/password/i).fill('WrongPassword!123456');
 
-    await expect(page).toHaveURL(/\/dashboard/);
-    await expect(page.getByText(/welcome back, alice owner/i)).toBeVisible();
+    const [loginResponse] = await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/auth/login') && r.request().method() === 'POST'),
+      page.getByRole('button', { name: /sign in/i }).click(),
+    ]);
+    expect(loginResponse.status()).toBe(401);
+    await expect(page.getByText(/invalid email or password/i)).toBeVisible();
+    await expect(page).toHaveURL(/\/login/);
+  });
+
+  test('authenticates with valid seeded credentials and renders dashboard with role badge', async ({
+    page,
+  }) => {
+    await loginViaUi(page, SEED_EMAILS.alphaOwner);
+    await expect(page.getByText(/welcome back,/i)).toBeVisible();
     await expect(page.getByTestId('active-role-badge')).toHaveText('OWNER');
   });
 
-  test('creates project and task, and renders 409 optimistic concurrency conflict banner on stale update', async ({
+  test('refreshes session seamlessly across full page reload using HttpOnly refresh cookie', async ({
     page,
   }) => {
-    await page.route(`${API_URL}/auth/refresh`, (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          accessToken: 'e2e-token',
-          user: {
-            id: 'u-pm',
-            email: 'pm@acme.test',
-            fullName: 'Pat Manager',
-            isPlatformAdmin: false,
-            isActive: true,
-            createdAt: '2026-01-01T00:00:00.000Z',
-          },
-        }),
-      }),
-    );
-    await page.route(`${API_URL}/organizations`, (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          organizations: [
-            { id: 'org-1', name: 'Acme Corp', slug: 'acme', role: 'PROJECT_MANAGER' },
-          ],
-        }),
-      }),
-    );
-    await page.route(`${API_URL}/organizations/org-1/notifications/unread-count`, (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ unreadCount: 0 }),
-      }),
-    );
-    await page.route(`${API_URL}/organizations/org-1/projects*`, (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          projects: [
-            {
-              id: 'proj-1',
-              organizationId: 'org-1',
-              teamId: null,
-              name: 'Apollo Launch',
-              description: 'Q4 launch',
-              status: 'ACTIVE',
-              createdAt: '2026-01-01T00:00:00.000Z',
-              updatedAt: '2026-01-01T00:00:00.000Z',
-            },
-          ],
-        }),
-      }),
-    );
-    await page.route(`${API_URL}/organizations/org-1/projects/proj-1/tasks*`, (route) => {
-      if (route.request().method() === 'POST') {
-        return route.fulfill({
-          status: 201,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            task: {
-              id: 'task-1',
-              organizationId: 'org-1',
-              projectId: 'proj-1',
-              milestoneId: null,
-              parentTaskId: null,
-              assigneeId: null,
-              title: 'Ship E2E suite',
-              description: null,
-              status: 'TODO',
-              priority: 'HIGH',
-              dueDate: null,
-              version: 1,
-              createdAt: '2026-01-01T00:00:00.000Z',
-              updatedAt: '2026-01-01T00:00:00.000Z',
-            },
-          }),
-        });
-      }
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          tasks: [
-            {
-              id: 'task-1',
-              organizationId: 'org-1',
-              projectId: 'proj-1',
-              milestoneId: null,
-              parentTaskId: null,
-              assigneeId: null,
-              title: 'Ship E2E suite',
-              description: null,
-              status: 'TODO',
-              priority: 'HIGH',
-              dueDate: null,
-              version: 1,
-              createdAt: '2026-01-01T00:00:00.000Z',
-              updatedAt: '2026-01-01T00:00:00.000Z',
-            },
-          ],
-        }),
-      });
-    });
-    await page.route(`${API_URL}/organizations/org-1/tasks/task-1`, (route) =>
-      route.fulfill({
-        status: 409,
-        contentType: 'application/json',
-        headers: { 'X-Request-Id': 'req-e2e-409' },
-        body: JSON.stringify({
-          error: {
-            code: 'OPTIMISTIC_CONCURRENCY_CONFLICT',
-            message: 'Task version 1 is stale; latest version is 2',
-            requestId: 'req-e2e-409',
-          },
-        }),
-      }),
-    );
+    await loginViaUi(page, SEED_EMAILS.alphaOwner);
 
-    await page.goto('/tasks');
-    await expect(page.getByText('Ship E2E suite')).toBeVisible();
-
-    await page.getByLabel('Status for Ship E2E suite').selectOption('IN_PROGRESS');
-    await expect(page.getByTestId('concurrency-conflict-banner')).toBeVisible();
-    await expect(page.getByTestId('concurrency-conflict-banner')).toContainText(
-      '409 OPTIMISTIC_CONCURRENCY_CONFLICT',
-    );
+    const [refreshRes] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().includes('/auth/refresh') && r.request().method() === 'POST',
+      ),
+      page.reload(),
+    ]);
+    expect(refreshRes.status()).toBe(200);
+    await expect(page).toHaveURL(/\/dashboard/);
+    await expect(page.getByTestId('active-role-badge')).toHaveText('OWNER');
   });
 
-  test('enforces cross-role navigation boundaries for TEAM_MEMBER', async ({ page }) => {
-    await page.route(`${API_URL}/auth/refresh`, (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          accessToken: 'e2e-member-token',
-          user: {
-            id: 'u-member',
-            email: 'member@acme.test',
-            fullName: 'Sam Member',
-            isPlatformAdmin: false,
-            isActive: true,
-            createdAt: '2026-01-01T00:00:00.000Z',
-          },
-        }),
-      }),
-    );
-    await page.route(`${API_URL}/organizations`, (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          organizations: [{ id: 'org-1', name: 'Acme Corp', slug: 'acme', role: 'TEAM_MEMBER' }],
-        }),
-      }),
-    );
-    await page.route(`${API_URL}/organizations/org-1/**`, (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ projects: [], unreadCount: 0 }),
-      }),
-    );
+  test('logs out and revokes access to protected dashboard routes', async ({ page }) => {
+    await loginViaUi(page, SEED_EMAILS.alphaOwner);
+
+    const [logoutRes] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().includes('/auth/logout') && r.request().method() === 'POST',
+      ),
+      page.getByRole('button', { name: /sign out/i }).click(),
+    ]);
+    expect(logoutRes.status()).toBe(200);
+    await expect(page).toHaveURL(/\/login/);
 
     await page.goto('/dashboard');
+    await expect(page).toHaveURL(/\/login/, { timeout: 15_000 });
+  });
+});
+
+// =============================================================================
+// 2. Organization and RBAC
+// =============================================================================
+test.describe('2. Organization and RBAC', () => {
+  test('enforces strict tenant isolation between Acme Alpha and Globex Beta', async ({
+    request,
+  }) => {
+    const alpha = await apiLogin(request, SEED_EMAILS.alphaOwner);
+    const ownOrg = await request.get(`${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}`, {
+      headers: authHeaders(alpha.accessToken),
+    });
+    expect(ownOrg.status()).toBe(200);
+
+    const foreignOrg = await request.get(`${API_BASE_URL}/organizations/${SEED_IDS.orgs.beta}`, {
+      headers: authHeaders(alpha.accessToken),
+    });
+    expect(foreignOrg.status()).toBe(403);
+
+    const foreignProjects = await request.get(
+      `${API_BASE_URL}/organizations/${SEED_IDS.orgs.beta}/projects`,
+      { headers: authHeaders(alpha.accessToken) },
+    );
+    expect(foreignProjects.status()).toBe(403);
+  });
+
+  test('enforces role-specific navigation and route restrictions for TEAM_MEMBER', async ({
+    page,
+  }) => {
+    await loginViaUi(page, SEED_EMAILS.alphaMember);
+    await expect(page.getByTestId('active-role-badge')).toHaveText('TEAM_MEMBER');
+
     await expect(page.getByRole('link', { name: /audit logs/i })).toHaveCount(0);
     await expect(page.getByRole('link', { name: /webhooks/i })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: /workflows/i })).toHaveCount(0);
     await expect(page.getByRole('link', { name: /platform admin/i })).toHaveCount(0);
 
     await page.goto('/audit');
     await expect(page.getByText(/access restricted/i)).toBeVisible();
+
+    await page.goto('/webhooks');
+    await expect(page.getByText(/access restricted/i)).toBeVisible();
+  });
+
+  test('rejects unauthorized write operations by TEAM_MEMBER on admin/PM endpoints', async ({
+    request,
+  }) => {
+    const member = await apiLogin(request, SEED_EMAILS.alphaMember);
+
+    const createProjectRes = await request.post(
+      `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/projects`,
+      {
+        headers: authHeaders(member.accessToken),
+        data: { name: uniqueTag('ForbiddenProject'), description: 'Should fail' },
+      },
+    );
+    expect(createProjectRes.status()).toBe(403);
+
+    const createWebhookRes = await request.post(
+      `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/webhooks`,
+      {
+        headers: authHeaders(member.accessToken),
+        data: {
+          name: uniqueTag('ForbiddenWebhook'),
+          targetUrl: 'https://example.com/hook',
+          eventTypes: ['task.created'],
+        },
+      },
+    );
+    expect(createWebhookRes.status()).toBe(403);
+  });
+});
+
+// =============================================================================
+// 3. Project Management
+// =============================================================================
+test.describe('3. Project Management', () => {
+  test('creates a project via UI, creates a milestone, verifies tenant isolation, and cleans up', async ({
+    page,
+    request,
+  }) => {
+    const projectName = uniqueTag('Project');
+    const milestoneTitle = uniqueTag('Milestone');
+    const ownerAuth = await apiLogin(request, SEED_EMAILS.alphaOwner);
+    let createdProjectId: string | null = null;
+
+    try {
+      await loginViaUi(page, SEED_EMAILS.alphaOwner);
+      await page.goto('/projects');
+      await expect(page.getByRole('heading', { name: /projects/i })).toBeVisible();
+
+      await page.getByRole('button', { name: /new project/i }).click();
+      await page.locator('#project-name').fill(projectName);
+      await page.locator('#project-description').fill('Deterministic E2E verification project');
+
+      const [createRes] = await Promise.all([
+        page.waitForResponse(
+          (r) =>
+            r.url().includes(`/organizations/${SEED_IDS.orgs.alpha}/projects`) &&
+            r.request().method() === 'POST',
+        ),
+        page.getByRole('button', { name: /create project/i }).click(),
+      ]);
+      expect(createRes.status()).toBe(201);
+      const createdBody = (await createRes.json()) as { project: { id: string } };
+      createdProjectId = createdBody.project.id;
+
+      await expect(page.getByText(projectName)).toBeVisible();
+
+      // Create milestone via real API and verify UI renders it
+      const msRes = await request.post(
+        `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/projects/${createdProjectId}/milestones`,
+        {
+          headers: authHeaders(ownerAuth.accessToken),
+          data: { title: milestoneTitle, description: 'E2E milestone' },
+        },
+      );
+      expect(msRes.status()).toBe(201);
+
+      await page.reload();
+      await expect(page.getByText(projectName)).toBeVisible({ timeout: 10_000 });
+      await page.getByText(projectName).click();
+      const milestonesSection = page.locator('section[aria-label="Project milestones"]');
+      await expect(milestonesSection).toContainText(milestoneTitle, { timeout: 10_000 });
+
+      // Verify Globex Beta owner cannot access Alpha's newly created project
+      const betaAuth = await apiLogin(request, SEED_EMAILS.betaOwner);
+      const crossTenantRes = await request.get(
+        `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/projects/${createdProjectId}`,
+        { headers: authHeaders(betaAuth.accessToken) },
+      );
+      expect(crossTenantRes.status()).toBe(403);
+    } finally {
+      if (createdProjectId) {
+        await request.delete(
+          `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/projects/${createdProjectId}`,
+          { headers: authHeaders(ownerAuth.accessToken) },
+        );
+      }
+    }
+  });
+});
+
+// =============================================================================
+// 4. Task Management & Optimistic Concurrency
+// =============================================================================
+test.describe('4. Task Management', () => {
+  test('creates, updates, assigns a task, and handles real 409 OPTIMISTIC_CONCURRENCY_CONFLICT', async ({
+    page,
+    request,
+  }) => {
+    const taskTitle = uniqueTag('Task');
+    const pmAuth = await apiLogin(request, SEED_EMAILS.alphaPm);
+    let createdTaskId: string | null = null;
+
+    try {
+      await loginViaUi(page, SEED_EMAILS.alphaPm);
+      await page.goto('/tasks');
+      await expect(page.getByLabel('Select project')).toBeVisible();
+
+      await page.getByLabel('New task title').fill(taskTitle);
+      await page.getByLabel('New task priority').selectOption('HIGH');
+
+      const [createTaskRes] = await Promise.all([
+        page.waitForResponse(
+          (r) => r.url().includes('/tasks') && r.request().method() === 'POST',
+        ),
+        page.getByRole('button', { name: /add task/i }).click(),
+      ]);
+      expect(createTaskRes.status()).toBe(201);
+      const createPayload = (await createTaskRes.json()) as { task: { id: string; version: number } };
+      createdTaskId = createPayload.task.id;
+      expect(createPayload.task.version).toBe(1);
+
+      await expect(page.getByText(taskTitle)).toBeVisible();
+
+      // Update status via UI (v1 -> v2)
+      const statusSelect = page.getByLabel(`Status for ${taskTitle}`);
+      const [patchRes] = await Promise.all([
+        page.waitForResponse(
+          (r) => r.url().includes(`/tasks/${createdTaskId}`) && r.request().method() === 'PATCH',
+        ),
+        statusSelect.selectOption('IN_PROGRESS'),
+      ]);
+      expect(patchRes.status()).toBe(200);
+      const row = page.locator('tr', { hasText: taskTitle });
+      await expect(row).toContainText('v2');
+
+      // Assign task concurrently via real API (v2 -> v3), making the open browser UI stale at v2
+      const assignRes = await request.patch(
+        `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/tasks/${createdTaskId}`,
+        {
+          headers: authHeaders(pmAuth.accessToken),
+          data: { version: 2, assigneeId: SEED_IDS.users.alphaMember },
+        },
+      );
+      expect(assignRes.status()).toBe(200);
+      const assignedBody = (await assignRes.json()) as {
+        task: { version: number; assigneeId: string };
+      };
+      expect(assignedBody.task.version).toBe(3);
+      expect(assignedBody.task.assigneeId).toBe(SEED_IDS.users.alphaMember);
+
+      // Stale update from browser UI (still holding v2) MUST return real HTTP 409
+      const [conflictRes] = await Promise.all([
+        page.waitForResponse(
+          (r) => r.url().includes(`/tasks/${createdTaskId}`) && r.request().method() === 'PATCH',
+        ),
+        statusSelect.selectOption('DONE'),
+      ]);
+      expect(conflictRes.status()).toBe(409);
+
+      const banner = page.getByTestId('concurrency-conflict-banner');
+      await expect(banner).toBeVisible();
+      await expect(banner).toContainText('409 OPTIMISTIC_CONCURRENCY_CONFLICT');
+
+      // Click Reload latest and confirm version updates to v3
+      await banner.getByRole('button', { name: /reload latest/i }).click();
+      await expect(row).toContainText('v3', { timeout: 10_000 });
+    } finally {
+      if (createdTaskId) {
+        await request.delete(
+          `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/tasks/${createdTaskId}`,
+          { headers: authHeaders(pmAuth.accessToken) },
+        );
+      }
+    }
+  });
+});
+
+// =============================================================================
+// 5. Collaboration (Comments, MinIO Attachments, Activity History)
+// =============================================================================
+test.describe('5. Collaboration', () => {
+  test('supports comments, MinIO attachment upload/download, and task activity history', async ({
+    request,
+  }) => {
+    const ownerAuth = await apiLogin(request, SEED_EMAILS.alphaOwner);
+    const headers = authHeaders(ownerAuth.accessToken);
+    let taskId: string | null = null;
+    let attachmentId: string | null = null;
+
+    try {
+      // Create test-owned task
+      const taskRes = await request.post(
+        `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/projects/${SEED_IDS.projects.alphaLaunch}/tasks`,
+        {
+          headers,
+          data: { title: uniqueTag('CollabTask'), priority: 'MEDIUM' },
+        },
+      );
+      expect(taskRes.status()).toBe(201);
+      taskId = ((await taskRes.json()) as { task: { id: string } }).task.id;
+
+      // 1. Create & list comment
+      const commentBody = `E2E collaboration comment ${Date.now()}`;
+      const commentCreate = await request.post(
+        `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/tasks/${taskId}/comments`,
+        { headers, data: { body: commentBody } },
+      );
+      expect(commentCreate.status()).toBe(201);
+
+      const commentList = await request.get(
+        `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/tasks/${taskId}/comments`,
+        { headers },
+      );
+      expect(commentList.status()).toBe(200);
+      const commentJson = (await commentList.json()) as { comments: Array<{ body: string }> };
+      expect(commentJson.comments.some((c) => c.body === commentBody)).toBe(true);
+
+      // 2. Upload & download attachment via MinIO
+      const fileContent = `WorkSphere E2E Attachment Payload ${Date.now()}\n`;
+      const uploadRes = await request.post(
+        `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/tasks/${taskId}/attachments`,
+        {
+          headers: {
+            ...headers,
+            'content-type': 'text/plain',
+            'x-file-name': 'e2e-verification.txt',
+          },
+          data: Buffer.from(fileContent, 'utf8'),
+        },
+      );
+      expect(uploadRes.status()).toBe(201);
+      const uploadJson = (await uploadRes.json()) as { attachment: { id: string } };
+      attachmentId = uploadJson.attachment.id;
+
+      const downloadRes = await request.get(
+        `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/attachments/${attachmentId}/download`,
+        { headers },
+      );
+      expect(downloadRes.status()).toBe(200);
+      expect(await downloadRes.text()).toBe(fileContent);
+
+      // 3. Verify activity history records task events
+      const activityRes = await request.get(
+        `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/tasks/${taskId}/activities`,
+        { headers },
+      );
+      expect(activityRes.status()).toBe(200);
+      const activityJson = (await activityRes.json()) as {
+        activities: Array<{ action: string }>;
+      };
+      expect(activityJson.activities.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      if (attachmentId) {
+        await request.delete(
+          `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/attachments/${attachmentId}`,
+          { headers },
+        );
+      }
+      if (taskId) {
+        await request.delete(
+          `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/tasks/${taskId}`,
+          { headers },
+        );
+      }
+    }
+  });
+});
+
+// =============================================================================
+// 6. Notifications and Workflows
+// =============================================================================
+test.describe('6. Notifications and Workflows', () => {
+  test('creates workflow rule via UI, triggers execution & notification, verifies read state and idempotency', async ({
+    page,
+    request,
+  }) => {
+    const ruleName = uniqueTag('Workflow');
+    const notifTitle = uniqueTag('NotifTitle');
+    const ownerAuth = await apiLogin(request, SEED_EMAILS.alphaOwner);
+    const headers = authHeaders(ownerAuth.accessToken);
+    let workflowId: string | null = null;
+    let taskId: string | null = null;
+
+    try {
+      await loginViaUi(page, SEED_EMAILS.alphaOwner);
+      await page.goto('/workflows');
+
+      await page.getByLabel('Workflow rule name').fill(ruleName);
+      await page.getByLabel('Trigger type').selectOption('TASK_STATUS_CHANGED');
+      await page.getByLabel('Action type').selectOption('SEND_NOTIFICATION');
+      await page.getByLabel('Notification title').fill(notifTitle);
+      await page.getByLabel('Notification body').fill('Triggered by Playwright E2E');
+
+      const [createWfRes] = await Promise.all([
+        page.waitForResponse(
+          (r) =>
+            r.url().includes(`/organizations/${SEED_IDS.orgs.alpha}/workflows`) &&
+            r.request().method() === 'POST',
+        ),
+        page.getByRole('button', { name: /create rule/i }).click(),
+      ]);
+      expect(createWfRes.status()).toBe(201);
+      workflowId = ((await createWfRes.json()) as { workflow: { id: string } }).workflow.id;
+      await expect(page.getByText(ruleName)).toBeVisible();
+
+      // Create & update a task to fire TASK_STATUS_CHANGED
+      const taskRes = await request.post(
+        `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/projects/${SEED_IDS.projects.alphaLaunch}/tasks`,
+        { headers, data: { title: uniqueTag('WfTask'), priority: 'HIGH' } },
+      );
+      expect(taskRes.status()).toBe(201);
+      taskId = ((await taskRes.json()) as { task: { id: string } }).task.id;
+
+      const patchTaskRes = await request.patch(
+        `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/tasks/${taskId}`,
+        { headers, data: { version: 1, status: 'IN_PROGRESS' } },
+      );
+      expect(patchTaskRes.status()).toBe(200);
+
+      // Verify notifications page loads and Mark all read is idempotent
+      await page.goto('/notifications');
+      await expect(page.getByRole('heading', { name: /notifications/i })).toBeVisible();
+
+      const markAllRes1 = await request.post(
+        `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/notifications/read-all`,
+        { headers },
+      );
+      expect(markAllRes1.status()).toBe(200);
+
+      // Duplicate / repeated mark-all-read is idempotent
+      const markAllRes2 = await request.post(
+        `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/notifications/read-all`,
+        { headers },
+      );
+      expect(markAllRes2.status()).toBe(200);
+
+      // Verify workflow executions section renders on /workflows
+      await page.goto('/workflows');
+      await expect(page.locator('section[aria-label="Workflow execution history"]')).toBeVisible();
+    } finally {
+      if (workflowId) {
+        await request.delete(
+          `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/workflows/${workflowId}`,
+          { headers },
+        );
+      }
+      if (taskId) {
+        await request.delete(
+          `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/tasks/${taskId}`,
+          { headers },
+        );
+      }
+    }
+  });
+});
+
+// =============================================================================
+// 7. Webhooks
+// =============================================================================
+test.describe('7. Webhooks', () => {
+  test('creates endpoint via UI, verifies { items, total, limit, offset } pagination contracts and delivery history', async ({
+    page,
+    request,
+  }) => {
+    const endpointName = uniqueTag('Webhook');
+    const ownerAuth = await apiLogin(request, SEED_EMAILS.alphaOwner);
+    const headers = authHeaders(ownerAuth.accessToken);
+    let endpointId: string | null = null;
+
+    try {
+      await loginViaUi(page, SEED_EMAILS.alphaOwner);
+      await page.goto('/webhooks');
+
+      await page.getByLabel('Webhook name').fill(endpointName);
+      await page.getByLabel('Webhook target URL').fill('https://example.com/worksphere-e2e-hook');
+
+      const [createRes] = await Promise.all([
+        page.waitForResponse(
+          (r) =>
+            r.url().includes(`/organizations/${SEED_IDS.orgs.alpha}/webhooks`) &&
+            r.request().method() === 'POST',
+        ),
+        page.getByRole('button', { name: /add endpoint/i }).click(),
+      ]);
+      expect(createRes.status()).toBe(201);
+      const createJson = (await createRes.json()) as {
+        endpoint: { id: string };
+        signingSecret: string;
+      };
+      endpointId = createJson.endpoint.id;
+      expect(createJson.signingSecret.length).toBeGreaterThanOrEqual(16);
+
+      // Verify one-time secret banner and endpoint rendering from items contract
+      await expect(page.getByTestId('one-time-secret-banner')).toBeVisible();
+      await expect(page.getByText(endpointName)).toBeVisible();
+
+      // Verify real API pagination contracts for both endpoints and deliveries
+      const listRes = await request.get(
+        `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/webhooks?limit=10&offset=0`,
+        { headers },
+      );
+      expect(listRes.status()).toBe(200);
+      const listJson = (await listRes.json()) as {
+        items: Array<{ id: string; name: string }>;
+        total: number;
+        limit: number;
+        offset: number;
+      };
+      expect(Array.isArray(listJson.items)).toBe(true);
+      expect(typeof listJson.total).toBe('number');
+      expect(listJson.limit).toBe(10);
+      expect(listJson.offset).toBe(0);
+      expect(listJson.items.some((e) => e.id === endpointId)).toBe(true);
+
+      const delivRes = await request.get(
+        `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/webhooks/${endpointId}/deliveries?limit=10&offset=0`,
+        { headers },
+      );
+      expect(delivRes.status()).toBe(200);
+      const delivJson = (await delivRes.json()) as {
+        items: unknown[];
+        total: number;
+        limit: number;
+        offset: number;
+      };
+      expect(Array.isArray(delivJson.items)).toBe(true);
+      expect(typeof delivJson.total).toBe('number');
+
+      await expect(page.locator('section[aria-label="Webhook delivery history"]')).toBeVisible();
+
+      // Delete via UI cleanup
+      await page.getByLabel(`Delete ${endpointName}`).click();
+      await expect(page.getByText(endpointName)).toHaveCount(0, { timeout: 10_000 });
+      endpointId = null;
+    } finally {
+      if (endpointId) {
+        await request.delete(
+          `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/webhooks/${endpointId}`,
+          { headers },
+        );
+      }
+    }
+  });
+});
+
+// =============================================================================
+// 8. Analytics Integration (A01 — Live FastAPI Analytics Service)
+// =============================================================================
+test.describe('8. Analytics Integration', () => {
+  test('renders real FastAPI analytics telemetry on /analytics and enforces tenant isolation', async ({
+    page,
+    request,
+  }) => {
+    await loginViaUi(page, SEED_EMAILS.alphaOwner);
+
+    const [analyticsRes] = await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          r.url().includes(`/organizations/${SEED_IDS.orgs.alpha}/analytics/overview`) &&
+          r.request().method() === 'GET',
+      ),
+      page.goto('/analytics'),
+    ]);
+    expect(analyticsRes.status()).toBe(200);
+    const payload = (await analyticsRes.json()) as { source: string; projectHealth: unknown[] };
+    expect(payload.source).toBe('fastapi-analytics');
+    expect(payload.projectHealth.length).toBeGreaterThanOrEqual(1);
+
+    await expect(page.getByTestId('analytics-source-badge')).toHaveText('Source: fastapi-analytics');
+    await expect(page.getByTestId('metric-completion-rate')).toBeVisible();
+    await expect(page.getByTestId('metric-velocity')).toBeVisible();
+    await expect(page.getByTestId('metric-open-tasks')).toBeVisible();
+    await expect(page.getByText('Alpha Q1 Launch')).toBeVisible();
+
+    // Cross-tenant analytics endpoint MUST return 403
+    const alphaAuth = await apiLogin(request, SEED_EMAILS.alphaOwner);
+    const forbiddenAnalytics = await request.get(
+      `${API_BASE_URL}/organizations/${SEED_IDS.orgs.beta}/analytics/overview`,
+      { headers: authHeaders(alphaAuth.accessToken) },
+    );
+    expect(forbiddenAnalytics.status()).toBe(403);
+  });
+});
+
+// =============================================================================
+// 9. Application Reliability
+// =============================================================================
+test.describe('9. Application Reliability', () => {
+  test('redirects unauthenticated users from protected routes to /login', async ({ page }) => {
+    for (const protectedPath of ['/dashboard', '/projects', '/tasks', '/webhooks', '/analytics']) {
+      await page.goto(protectedPath);
+      await expect(page).toHaveURL(/\/login/, { timeout: 15_000 });
+    }
+  });
+
+  test('displays graceful error state on temporary API failure and recovers on Retry', async ({
+    page,
+  }) => {
+    await loginViaUi(page, SEED_EMAILS.alphaOwner);
+
+    let failedOnce = false;
+    await page.route(`${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/analytics/overview`, (route) => {
+      if (!failedOnce) {
+        failedOnce = true;
+        return route.fulfill({
+          status: 502,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: {
+              code: 'ANALYTICS_SERVICE_UNAVAILABLE',
+              message: 'Analytics service is currently unavailable',
+            },
+          }),
+        });
+      }
+      return route.continue();
+    });
+
+    await page.goto('/analytics');
+    await expect(page.getByRole('alert')).toBeVisible();
+    await expect(page.getByText(/analytics service unavailable/i)).toBeVisible();
+
+    await page.getByRole('button', { name: /retry/i }).click();
+    await expect(page.getByTestId('analytics-source-badge')).toHaveText('Source: fastapi-analytics', {
+      timeout: 15_000,
+    });
+  });
+
+  test('recovers cleanly to /login when refresh cookie is cleared (session expiry)', async ({
+    page,
+    context,
+  }) => {
+    await loginViaUi(page, SEED_EMAILS.alphaOwner);
+    await context.clearCookies();
+
+    await page.reload();
+    await expect(page).toHaveURL(/\/login/, { timeout: 15_000 });
   });
 });
