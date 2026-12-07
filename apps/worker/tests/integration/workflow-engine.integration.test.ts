@@ -13,7 +13,7 @@ import {
   type WorkerQueues,
 } from '../../src/queues/bullmq.js';
 import { evaluateWorkflowConditions } from '../../src/workflows/workflow.evaluator.js';
-import { LocalSmtpWorkerMailer } from '../../src/workflows/workflow.mailer.js';
+import { createWorkerMailer, type WorkerMailer } from '../../src/workflows/workflow.mailer.js';
 import { createWorkflowWorker, WorkflowProcessor } from '../../src/workflows/workflow.processor.js';
 
 dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
@@ -47,7 +47,7 @@ describe('Phase 4C — Live PostgreSQL, Redis & Mailpit Workflow Automation Suit
   let db: WorkerDbClient;
   let queues: WorkerQueues;
   let wfQueueEvents: QueueEvents;
-  let smtpMailer: LocalSmtpWorkerMailer;
+  let smtpMailer: WorkerMailer;
 
   const cleanupRuleIds: string[] = [];
 
@@ -67,7 +67,7 @@ describe('Phase 4C — Live PostgreSQL, Redis & Mailpit Workflow Automation Suit
       connection: buildRedisConnectionOptions(env.REDIS_URL),
       prefix: queuePrefix,
     });
-    smtpMailer = new LocalSmtpWorkerMailer(env.SMTP_HOST, env.SMTP_PORT, env.EMAIL_FROM);
+    smtpMailer = createWorkerMailer(env);
 
     await db.ping();
     expect(await queues.ping()).toBe('PONG');
