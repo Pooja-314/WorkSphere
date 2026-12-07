@@ -6,6 +6,7 @@ import { Plus } from 'lucide-react';
 import { z } from 'zod';
 import { ConflictBanner } from '@/components/ConflictBanner';
 import { EmptyState, ErrorState, LoadingState, StatusBadge } from '@/components/StateViews';
+import { TaskDetailPanel } from '@/components/TaskDetailPanel';
 import { apiClient, ApiError, isConcurrencyConflict } from '@/lib/apiClient';
 import { useAuth } from '@/lib/authContext';
 import { canWriteTasks } from '@/lib/rbac';
@@ -27,7 +28,7 @@ interface ConflictState {
 }
 
 export default function TasksPage() {
-  const { activeOrganization, activeRole } = useAuth();
+  const { user, activeOrganization, activeRole } = useAuth();
   const orgId = activeOrganization?.id;
   const queryClient = useQueryClient();
 
@@ -37,6 +38,7 @@ export default function TasksPage() {
   const [newPriority, setNewPriority] = useState<TaskPriority>('MEDIUM');
   const [createError, setCreateError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
 
   const canEditTasks = canWriteTasks(activeRole);
 
@@ -119,6 +121,7 @@ export default function TasksPage() {
   };
 
   const tasks = tasksRes?.tasks ?? [];
+  const selectedTask = tasks.find((t) => t.id === selectedTaskId) ?? null;
 
   return (
     <div className="space-y-6">
@@ -265,6 +268,12 @@ export default function TasksPage() {
                 >
                   Status
                 </th>
+                <th
+                  scope="col"
+                  className="px-4 py-3 text-right font-semibold text-slate-600 dark:text-slate-300"
+                >
+                  Actions
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -303,11 +312,36 @@ export default function TasksPage() {
                       <StatusBadge value={task.status} />
                     )}
                   </td>
+                  <td className="px-4 py-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTaskId(task.id)}
+                      className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-brand-500 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      Details
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+      )}
+
+      {selectedTask && orgId && activeProjectId && (
+        <TaskDetailPanel
+          orgId={orgId}
+          projectId={activeProjectId}
+          task={selectedTask}
+          allTasks={tasks}
+          canWrite={canEditTasks}
+          currentUserId={user?.id ?? null}
+          onClose={() => setSelectedTaskId(null)}
+          onTaskUpdated={() => {
+            void queryClient.invalidateQueries({ queryKey: ['tasks', orgId, activeProjectId] });
+          }}
+          onSelectTask={(taskId) => setSelectedTaskId(taskId)}
+        />
       )}
     </div>
   );

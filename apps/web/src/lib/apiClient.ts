@@ -87,6 +87,19 @@ export class ApiClient {
     this.onUnauthorizedCallback = cb;
   }
 
+  /**
+   * Public single-flight refresh helper shared by REST and SSE clients so
+   * concurrent 401 responses invoke `/auth/refresh` at most once.
+   */
+  public async refreshAccessToken(): Promise<string | null> {
+    const refreshedToken = await this.tryRefreshAccessToken();
+    if (!refreshedToken) {
+      this.accessToken = null;
+      this.onUnauthorizedCallback?.();
+    }
+    return refreshedToken;
+  }
+
   public async request<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
     const normalizedPath = path.startsWith('/') ? path : `/${path}`;
     const response = await this.executeFetch(normalizedPath, options);

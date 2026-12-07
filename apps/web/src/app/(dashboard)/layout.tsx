@@ -9,6 +9,31 @@ import { useTheme } from '@/components/AppProviders';
 import { LoadingState } from '@/components/StateViews';
 import { apiClient } from '@/lib/apiClient';
 import { useAuth } from '@/lib/authContext';
+import { useRealtimeEvents, type RealtimeConnectionStatus } from '@/lib/useRealtimeEvents';
+
+const REALTIME_STATUS_CONFIG: Record<
+  RealtimeConnectionStatus,
+  { label: string; dotClass: string; badgeClass: string }
+> = {
+  connected: {
+    label: 'Live',
+    dotClass: 'bg-emerald-500',
+    badgeClass:
+      'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300',
+  },
+  reconnecting: {
+    label: 'Reconnecting',
+    dotClass: 'bg-amber-500 animate-pulse',
+    badgeClass:
+      'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300',
+  },
+  offline: {
+    label: 'Offline',
+    dotClass: 'bg-slate-400 dark:bg-slate-500',
+    badgeClass:
+      'border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400',
+  },
+};
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const {
@@ -26,6 +51,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const router = useRouter();
   const queryClient = useQueryClient();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const { connectionStatus } = useRealtimeEvents();
+  const realtimeIndicator = REALTIME_STATUS_CONFIG[connectionStatus];
 
   useEffect(() => {
     if (!isLoading && !isAuthenticated) {
@@ -141,7 +168,24 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         </header>
 
         <main id="main-content" className="flex-1 p-6 lg:p-8">
-          <div className="mx-auto max-w-6xl">{children}</div>
+          <div className="mx-auto max-w-6xl">
+            <div className="mb-4 flex justify-end">
+              <span
+                role="status"
+                aria-live="polite"
+                aria-label={`Realtime connection status: ${realtimeIndicator.label}`}
+                data-testid="realtime-status"
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${realtimeIndicator.badgeClass}`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`h-2 w-2 rounded-full ${realtimeIndicator.dotClass}`}
+                />
+                {realtimeIndicator.label}
+              </span>
+            </div>
+            {children}
+          </div>
         </main>
       </div>
     </div>

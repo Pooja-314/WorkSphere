@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Power } from 'lucide-react';
+import { z } from 'zod';
 import { EmptyState, ErrorState, LoadingState, StatusBadge } from '@/components/StateViews';
 import { apiClient, ApiError } from '@/lib/apiClient';
 import { useAuth } from '@/lib/authContext';
@@ -13,6 +14,40 @@ import type {
   WorkflowRuleDto,
   WorkflowTriggerType,
 } from '@/lib/types';
+
+const workflowFormSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, 'Rule name must be at least 2 characters')
+      .max(120, 'Rule name must be at most 120 characters'),
+    triggerType: z.enum(['TASK_CREATED', 'TASK_STATUS_CHANGED', 'TASK_OVERDUE']),
+    actionType: z.enum(['SEND_NOTIFICATION', 'DISPATCH_WEBHOOK']),
+    notifTitle: z.string().trim().max(150, 'Notification title must be at most 150 characters'),
+    notifBody: z.string().trim().max(1000, 'Notification body must be at most 1000 characters'),
+  })
+  .superRefine((data, ctx) => {
+    if (data.actionType === 'SEND_NOTIFICATION') {
+      if (data.notifTitle.length < 1) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['notifTitle'],
+          message: 'Notification title is required',
+        });
+      }
+      if (data.notifBody.length < 1) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['notifBody'],
+          message: 'Notification body is required',
+        });
+      }
+    }
+  });
+
+type WorkflowFormValues = z.infer<typeof workflowFormSchema>;
+type WorkflowFieldErrors = Partial<Record<keyof WorkflowFormValues, string>>;
 
 export default function WorkflowsPage() {
   const { activeOrganization, activeRole } = useAuth();
@@ -25,6 +60,7 @@ export default function WorkflowsPage() {
   const [actionType, setActionType] = useState<WorkflowActionType>('SEND_NOTIFICATION');
   const [notifTitle, setNotifTitle] = useState('Task status updated');
   const [notifBody, setNotifBody] = useState('A workflow rule was triggered.');
+  const [fieldErrors, setFieldErrors] = useState<WorkflowFieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
 
   const canRead = canReadWorkflows(activeRole);
@@ -55,20 +91,26 @@ export default function WorkflowsPage() {
   });
 
   const createMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (values: WorkflowFormValues) =>
       apiClient.post<{ workflow: WorkflowRuleDto }>(`/organizations/${orgId}/workflows`, {
-        name: name.trim(),
-        triggerType,
+        name: values.name,
+        triggerType: values.triggerType,
         conditions: { match: 'ALL', rules: [] },
-        actionType,
+        actionType: values.actionType,
         actionConfig:
-          actionType === 'SEND_NOTIFICATION'
-            ? { notifyAssignee: true, title: notifTitle, body: notifBody, sendEmail: false }
+          values.actionType === 'SEND_NOTIFICATION'
+            ? {
+                notifyAssignee: true,
+                title: values.notifTitle,
+                body: values.notifBody,
+                sendEmail: false,
+              }
             : { targetUrl: 'https://example.com/webhook', eventName: 'workflow.triggered' },
         isActive: true,
       }),
     onSuccess: async () => {
       setName('');
+      setFieldErrors({});
       setFormError(null);
       await queryClient.invalidateQueries({ queryKey: ['workflows', orgId] });
     },
@@ -99,12 +141,28 @@ export default function WorkflowsPage() {
 
   const handleCreate = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (name.trim().length < 2) {
-      setFormError('Rule name must be at least 2 characters');
+    const parsed = workflowFormSchema.safeParse({
+      name,
+      triggerType,
+      actionType,
+      notifTitle,
+      notifBody,
+    });
+    if (!parsed.success) {
+      const nextErrors: WorkflowFieldErrors = {};
+      for (const issue of parsed.error.issues) {
+        const key = issue.path[0] as keyof WorkflowFormValues | undefined;
+        if (key && !nextErrors[key]) {
+          nextErrors[key] = issue.message;
+        }
+      }
+      setFieldErrors(nextErrors);
+      setFormError(parsed.error.issues[0]?.message ?? 'Please fix the workflow form errors');
       return;
     }
+    setFieldErrors({});
     setFormError(null);
-    createMutation.mutate();
+    createMutation.mutate(parsed.data);
   };
 
   return (
@@ -121,11 +179,13 @@ export default function WorkflowsPage() {
       {canWrite && (
         <form
           onSubmit={handleCreate}
+          noValidate
           className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 md:grid-cols-4"
         >
           <input
             type="text"
             aria-label="Workflow rule name"
+            aria-invalid={Boolean(fieldErrors.name)}
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Rule name (e.g. Notify on Done)"
@@ -133,6 +193,7 @@ export default function WorkflowsPage() {
           />
           <select
             aria-label="Trigger type"
+            aria-invalid={Boolean(fieldErrors.triggerType)}
             value={triggerType}
             onChange={(e) => setTriggerType(e.target.value as WorkflowTriggerType)}
             className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
@@ -143,6 +204,7 @@ export default function WorkflowsPage() {
           </select>
           <select
             aria-label="Action type"
+            aria-invalid={Boolean(fieldErrors.actionType)}
             value={actionType}
             onChange={(e) => setActionType(e.target.value as WorkflowActionType)}
             className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
@@ -163,6 +225,7 @@ export default function WorkflowsPage() {
               <input
                 type="text"
                 aria-label="Notification title"
+                aria-invalid={Boolean(fieldErrors.notifTitle)}
                 value={notifTitle}
                 onChange={(e) => setNotifTitle(e.target.value)}
                 placeholder="Notification title"
@@ -171,6 +234,7 @@ export default function WorkflowsPage() {
               <input
                 type="text"
                 aria-label="Notification body"
+                aria-invalid={Boolean(fieldErrors.notifBody)}
                 value={notifBody}
                 onChange={(e) => setNotifBody(e.target.value)}
                 placeholder="Notification body"

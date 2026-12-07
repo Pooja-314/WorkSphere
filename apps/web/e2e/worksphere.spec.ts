@@ -24,7 +24,9 @@ test.describe('1. Authentication', () => {
     await page.getByLabel(/password/i).fill('WrongPassword!123456');
 
     const [loginResponse] = await Promise.all([
-      page.waitForResponse((r) => r.url().includes('/auth/login') && r.request().method() === 'POST'),
+      page.waitForResponse(
+        (r) => r.url().includes('/auth/login') && r.request().method() === 'POST',
+      ),
       page.getByRole('button', { name: /sign in/i }).click(),
     ]);
     expect(loginResponse.status()).toBe(401);
@@ -236,13 +238,13 @@ test.describe('4. Task Management', () => {
       await page.getByLabel('New task priority').selectOption('HIGH');
 
       const [createTaskRes] = await Promise.all([
-        page.waitForResponse(
-          (r) => r.url().includes('/tasks') && r.request().method() === 'POST',
-        ),
+        page.waitForResponse((r) => r.url().includes('/tasks') && r.request().method() === 'POST'),
         page.getByRole('button', { name: /add task/i }).click(),
       ]);
       expect(createTaskRes.status()).toBe(201);
-      const createPayload = (await createTaskRes.json()) as { task: { id: string; version: number } };
+      const createPayload = (await createTaskRes.json()) as {
+        task: { id: string; version: number };
+      };
       createdTaskId = createPayload.task.id;
       expect(createPayload.task.version).toBe(1);
 
@@ -593,7 +595,9 @@ test.describe('8. Analytics Integration', () => {
     expect(payload.source).toBe('fastapi-analytics');
     expect(payload.projectHealth.length).toBeGreaterThanOrEqual(1);
 
-    await expect(page.getByTestId('analytics-source-badge')).toHaveText('Source: fastapi-analytics');
+    await expect(page.getByTestId('analytics-source-badge')).toHaveText(
+      'Source: fastapi-analytics',
+    );
     await expect(page.getByTestId('metric-completion-rate')).toBeVisible();
     await expect(page.getByTestId('metric-velocity')).toBeVisible();
     await expect(page.getByTestId('metric-open-tasks')).toBeVisible();
@@ -626,31 +630,37 @@ test.describe('9. Application Reliability', () => {
     await loginViaUi(page, SEED_EMAILS.alphaOwner);
 
     let failedOnce = false;
-    await page.route(`${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/analytics/overview`, (route) => {
-      if (!failedOnce) {
-        failedOnce = true;
-        return route.fulfill({
-          status: 502,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            error: {
-              code: 'ANALYTICS_SERVICE_UNAVAILABLE',
-              message: 'Analytics service is currently unavailable',
-            },
-          }),
-        });
-      }
-      return route.continue();
-    });
+    await page.route(
+      `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/analytics/overview`,
+      (route) => {
+        if (!failedOnce) {
+          failedOnce = true;
+          return route.fulfill({
+            status: 502,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              error: {
+                code: 'ANALYTICS_SERVICE_UNAVAILABLE',
+                message: 'Analytics service is currently unavailable',
+              },
+            }),
+          });
+        }
+        return route.continue();
+      },
+    );
 
     await page.goto('/analytics');
     await expect(page.getByRole('alert')).toBeVisible();
     await expect(page.getByText(/analytics service unavailable/i)).toBeVisible();
 
     await page.getByRole('button', { name: /retry/i }).click();
-    await expect(page.getByTestId('analytics-source-badge')).toHaveText('Source: fastapi-analytics', {
-      timeout: 15_000,
-    });
+    await expect(page.getByTestId('analytics-source-badge')).toHaveText(
+      'Source: fastapi-analytics',
+      {
+        timeout: 15_000,
+      },
+    );
   });
 
   test('recovers cleanly to /login when refresh cookie is cleared (session expiry)', async ({

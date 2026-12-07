@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Plus, RotateCw, Trash2 } from 'lucide-react';
+import { z } from 'zod';
 import { EmptyState, ErrorState, LoadingState, StatusBadge } from '@/components/StateViews';
 import { apiClient, ApiError } from '@/lib/apiClient';
 import { useAuth } from '@/lib/authContext';
@@ -14,6 +15,30 @@ import {
   type WebhookEndpointDto,
 } from '@/lib/types';
 
+const webhookFormSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(2, 'Webhook name must be at least 2 characters')
+    .max(120, 'Webhook name must be at most 120 characters'),
+  targetUrl: z
+    .string()
+    .trim()
+    .url('Webhook target URL must be a valid http:// or https:// URL')
+    .refine((value) => {
+      try {
+        const parsed = new URL(value);
+        return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+      } catch {
+        return false;
+      }
+    }, 'Webhook target URL must use http:// or https://'),
+  eventTypes: z.array(z.enum(SUPPORTED_WEBHOOK_EVENTS)).min(1, 'Select at least one webhook event'),
+});
+
+type WebhookFormValues = z.infer<typeof webhookFormSchema>;
+type WebhookFieldErrors = Partial<Record<keyof WebhookFormValues, string>>;
+
 export default function WebhooksPage() {
   const { activeOrganization, activeRole } = useAuth();
   const orgId = activeOrganization?.id;
@@ -24,6 +49,7 @@ export default function WebhooksPage() {
   const [url, setUrl] = useState('');
   const [selectedEvents, setSelectedEvents] = useState<SupportedWebhookEvent[]>(['task.created']);
   const [oneTimeSecret, setOneTimeSecret] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<WebhookFieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
 
   const canRead = canReadWebhooks(activeRole);
@@ -70,19 +96,20 @@ export default function WebhooksPage() {
   const deliveries = deliveriesRes?.items ?? [];
 
   const createMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (values: WebhookFormValues) =>
       apiClient.post<{ endpoint: WebhookEndpointDto; signingSecret: string }>(
         `/organizations/${orgId}/webhooks`,
         {
-          name: name.trim(),
-          url: url.trim(),
-          subscribedEvents: selectedEvents,
+          name: values.name,
+          url: values.targetUrl,
+          subscribedEvents: values.eventTypes,
           isActive: true,
         },
       ),
     onSuccess: async (res) => {
       setName('');
       setUrl('');
+      setFieldErrors({});
       setFormError(null);
       setOneTimeSecret(res.signingSecret ?? null);
       await queryClient.invalidateQueries({ queryKey: ['webhooks', orgId] });
@@ -138,12 +165,26 @@ export default function WebhooksPage() {
 
   const handleCreate = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!name.trim() || !url.trim() || selectedEvents.length === 0) {
-      setFormError('Name, valid HTTPS URL, and at least one event are required');
+    const parsed = webhookFormSchema.safeParse({
+      name,
+      targetUrl: url,
+      eventTypes: selectedEvents,
+    });
+    if (!parsed.success) {
+      const nextErrors: WebhookFieldErrors = {};
+      for (const issue of parsed.error.issues) {
+        const key = issue.path[0] as keyof WebhookFormValues | undefined;
+        if (key && !nextErrors[key]) {
+          nextErrors[key] = issue.message;
+        }
+      }
+      setFieldErrors(nextErrors);
+      setFormError(parsed.error.issues[0]?.message ?? 'Please fix the webhook form errors');
       return;
     }
+    setFieldErrors({});
     setFormError(null);
-    createMutation.mutate();
+    createMutation.mutate(parsed.data);
   };
 
   return (
@@ -193,12 +234,14 @@ export default function WebhooksPage() {
       {canWrite && (
         <form
           onSubmit={handleCreate}
+          noValidate
           className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
         >
           <div className="grid gap-3 md:grid-cols-3">
             <input
               type="text"
               aria-label="Webhook name"
+              aria-invalid={Boolean(fieldErrors.name)}
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Endpoint name (e.g. Slack Relay)"
@@ -207,6 +250,7 @@ export default function WebhooksPage() {
             <input
               type="url"
               aria-label="Webhook target URL"
+              aria-invalid={Boolean(fieldErrors.targetUrl)}
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder="https://hooks.example.com/worksphere"

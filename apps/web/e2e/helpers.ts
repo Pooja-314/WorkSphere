@@ -54,7 +54,10 @@ export function getSeedPassword(): string {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
       if (trimmed.startsWith('SEED_DEFAULT_PASSWORD=')) {
-        const value = trimmed.slice('SEED_DEFAULT_PASSWORD='.length).trim().replace(/^["']|["']$/g, '');
+        const value = trimmed
+          .slice('SEED_DEFAULT_PASSWORD='.length)
+          .trim()
+          .replace(/^["']|["']$/g, '');
         if (value) {
           cachedSeedPassword = value;
           return cachedSeedPassword;
@@ -69,7 +72,11 @@ export function uniqueTag(prefix: string): string {
   return `[E2E-${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}]`;
 }
 
-export async function loginViaUi(page: Page, email: string, password = getSeedPassword()): Promise<void> {
+export async function loginViaUi(
+  page: Page,
+  email: string,
+  password = getSeedPassword(),
+): Promise<void> {
   await page.goto('/login');
   await page.getByLabel(/work email/i).fill(email);
   await page.getByLabel(/password/i).fill(password);

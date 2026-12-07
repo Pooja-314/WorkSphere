@@ -14,6 +14,7 @@ import {
   Shield,
   ShieldCheck,
   Sun,
+  Users,
   Webhook,
 } from 'lucide-react';
 import {
@@ -59,6 +60,7 @@ export function SidebarNav({
 }: SidebarNavProps) {
   const navItems: NavItem[] = [
     { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, visible: true },
+    { href: '/organization', label: 'Organization & Teams', icon: Users, visible: true },
     { href: '/projects', label: 'Projects', icon: FolderKanban, visible: true },
     { href: '/tasks', label: 'Tasks', icon: ListChecks, visible: true },
     {
