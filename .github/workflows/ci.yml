@@ -43,6 +43,9 @@ jobs:
         run: npm run build -w @worksphere/shared-types
 
       - name: Validate Prisma schema
+        env:
+          DATABASE_URL: postgresql://placeholder:placeholder@127.0.0.1:5432/worksphere
+          DATABASE_MIGRATION_URL: postgresql://placeholder:placeholder@127.0.0.1:5432/worksphere
         run: npm run prisma:validate
 
       - name: Check Prettier formatting
@@ -89,22 +92,29 @@ jobs:
           --health-timeout=3s
           --health-retries=10
 
-      minio:
-        image: pgsty/minio@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
-        env:
-          MINIO_ROOT_USER: worksphere_ci_minio
-          MINIO_ROOT_PASSWORD: ci_ephemeral_minio_password
-        ports:
-          - 9000:9000
-        options: >-
-          --health-cmd="curl -fsS http://127.0.0.1:9000/minio/health/live"
-          --health-interval=5s
-          --health-timeout=3s
-          --health-retries=10
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Start MinIO object storage container
+        run: |
+          set -euo pipefail
+          docker run -d --name worksphere-ci-minio \
+            -p 9000:9000 \
+            -e MINIO_ROOT_USER=worksphere_ci_minio \
+            -e MINIO_ROOT_PASSWORD=ci_ephemeral_minio_password \
+            pgsty/minio@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 \
+            server /data
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:9000/minio/health/live >/dev/null 2>&1; then
+              echo "MinIO is ready."
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs worksphere-ci-minio || true
+          echo "ERROR: MinIO failed to become healthy within 20s" >&2
+          exit 1
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -209,6 +219,10 @@ jobs:
 
       - name: Run API unit & integration tests
         run: npm run test -w @worksphere/api
+
+      - name: Stop MinIO object storage container
+        if: always()
+        run: docker rm -f worksphere-ci-minio || true
 
   python-tests:
     name: Python Processor & Analytics Tests
@@ -354,22 +368,29 @@ jobs:
           --health-timeout=3s
           --health-retries=10
 
-      minio:
-        image: pgsty/minio@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
-        env:
-          MINIO_ROOT_USER: worksphere_ci_minio
-          MINIO_ROOT_PASSWORD: ci_ephemeral_minio_password
-        ports:
-          - 9000:9000
-        options: >-
-          --health-cmd="curl -fsS http://127.0.0.1:9000/minio/health/live"
-          --health-interval=5s
-          --health-timeout=3s
-          --health-retries=10
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Start MinIO object storage container
+        run: |
+          set -euo pipefail
+          docker run -d --name worksphere-ci-minio \
+            -p 9000:9000 \
+            -e MINIO_ROOT_USER=worksphere_ci_minio \
+            -e MINIO_ROOT_PASSWORD=ci_ephemeral_minio_password \
+            pgsty/minio@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 \
+            server /data
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:9000/minio/health/live >/dev/null 2>&1; then
+              echo "MinIO is ready."
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs worksphere-ci-minio || true
+          echo "ERROR: MinIO failed to become healthy within 20s" >&2
+          exit 1
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -517,3 +538,7 @@ jobs:
             apps/web/test-results/
           retention-days: 7
           if-no-files-found: ignore
+
+      - name: Stop MinIO object storage container
+        if: always()
+        run: docker rm -f worksphere-ci-minio || true

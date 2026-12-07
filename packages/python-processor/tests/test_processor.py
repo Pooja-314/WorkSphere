@@ -8,8 +8,6 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-import pytest
-
 from worksphere_processor.benchmark import run_benchmark
 from worksphere_processor.cli import main as cli_main
 from worksphere_processor.metrics import aggregate_records, process_stream_to_report

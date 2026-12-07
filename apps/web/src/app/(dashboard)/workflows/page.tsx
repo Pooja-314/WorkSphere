@@ -31,14 +31,14 @@ const workflowFormSchema = z
     if (data.actionType === 'SEND_NOTIFICATION') {
       if (data.notifTitle.length < 1) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: 'custom',
           path: ['notifTitle'],
           message: 'Notification title is required',
         });
       }
       if (data.notifBody.length < 1) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: 'custom',
           path: ['notifBody'],
           message: 'Notification body is required',
         });
