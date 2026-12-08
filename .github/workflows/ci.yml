@@ -493,6 +493,8 @@ jobs:
           npm run db:seed
 
       - name: Build all Node workspaces
+        env:
+          NODE_ENV: production
         run: npm run build
 
       - name: Start full stack and run Playwright E2E acceptance suite
@@ -504,7 +506,7 @@ jobs:
           API_PID=$!
           node apps/worker/dist/index.js &
           WORKER_PID=$!
-          (cd apps/web && npm run start) &
+          (cd apps/web && NODE_ENV=production npm run start) &
           WEB_PID=$!
 
           cleanup() {
