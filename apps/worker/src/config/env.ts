@@ -117,6 +117,12 @@ const workerEnvSchema = z
 
     OVERDUE_SCAN_INTERVAL_MS: z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
     OVERDUE_SCAN_ORG_LIMIT: z.coerce.number().int().min(1).max(100).default(50),
+    WORKER_HEALTH_PORT: z
+      .preprocess(
+        (val) => (val === '' || val === undefined ? undefined : val),
+        z.coerce.number().int().min(1).max(65535).optional(),
+      )
+      .optional(),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === 'production' && !data.WEBHOOK_ENCRYPTION_KEYS) {

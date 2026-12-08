@@ -1,3 +1,4 @@
+import http from 'node:http';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import { parseWorkerEnv } from './config/env.js';
@@ -127,6 +128,27 @@ async function main(): Promise<void> {
     }
   });
 
+  let healthServer: http.Server | null = null;
+  if (env.WORKER_HEALTH_PORT !== undefined) {
+    healthServer = http.createServer((req, res) => {
+      if (req.method === 'GET' && req.url === '/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'ok', service: 'worksphere-worker' }));
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Not Found' }));
+    });
+    await new Promise<void>((resolve, reject) => {
+      healthServer!.once('error', reject);
+      healthServer!.listen(env.WORKER_HEALTH_PORT, '0.0.0.0', () => {
+        healthServer!.off('error', reject);
+        resolve();
+      });
+    });
+    logger.info({ port: env.WORKER_HEALTH_PORT }, 'WorkSphere worker health endpoint listening');
+  }
+
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
     if (shuttingDown) {
@@ -135,6 +157,9 @@ async function main(): Promise<void> {
     shuttingDown = true;
     logger.info({ signal }, 'Shutting down WorkSphere worker gracefully');
     try {
+      if (healthServer) {
+        await new Promise<void>((resolve) => healthServer!.close(() => resolve()));
+      }
       await dueReminderScanner.stop();
       await overdueScanner.stop();
       await analyticsWorker.close();
