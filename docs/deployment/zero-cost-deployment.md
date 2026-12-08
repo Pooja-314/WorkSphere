@@ -36,9 +36,10 @@ Generate all secrets locally with a CSPRNG (e.g., `openssl rand -hex 32`) and st
 - `PORT` (`4000`)
 - `LOG_LEVEL` (`info`)
 - `CORS_ORIGINS` (exact Vercel HTTPS origin, no wildcard)
-- `DATABASE_URL` (Supabase Session Pooler port `5432`, user `worksphere_app`)
-- `DATABASE_AUTH_URL` (Supabase Session Pooler port `5432`, user `worksphere_authenticator`)
-- `DATABASE_PLATFORM_AUDIT_URL` (Supabase Session Pooler port `5432`, user `worksphere_platform_auditor`)
+- `DATABASE_URL` (Supabase Session Pooler port `5432`, user `worksphere_app.<project-ref>`, `sslmode=require`)
+- `DATABASE_AUTH_URL` (Supabase Session Pooler port `5432`, user `worksphere_authenticator.<project-ref>`, `sslmode=require`)
+- `DATABASE_PLATFORM_AUDIT_URL` (Supabase Session Pooler port `5432`, user `worksphere_platform_auditor.<project-ref>`, `sslmode=require`)
+- `SUPABASE_PROJECT_REF` _(optional; pins the expected Supavisor `<project-ref>` across DB URLs)_
 - `REDIS_URL` (Redis Cloud `redis://` URL)
 - `JWT_ACCESS_SECRET` (32+ random chars)
 - `JWT_ACCESS_TTL` (`15m`)
@@ -63,15 +64,15 @@ Generate all secrets locally with a CSPRNG (e.g., `openssl rand -hex 32`) and st
 
 - `NODE_ENV` (`production`)
 - `PORT` (`8000`)
-- `ANALYTICS_PORT` (`8000`)
-- `ANALYTICS_LOG_LEVEL` (`INFO`)
+- `LOG_LEVEL` (`INFO`)
 - `ANALYTICS_SERVICE_TOKEN` (must match `apps/api`)
 
 ### `apps/worker` (Render Free — Docker `apps/worker/Dockerfile`)
 
 - `NODE_ENV` (`production`)
 - `LOG_LEVEL` (`info`)
-- `DATABASE_URL` (Supabase Session Pooler port `5432`, user `worksphere_app`)
+- `DATABASE_URL` (Supabase Session Pooler port `5432`, user `worksphere_app.<project-ref>`, `sslmode=require`)
+- `SUPABASE_PROJECT_REF` _(optional; pins the expected Supavisor `<project-ref>`)_
 - `REDIS_URL` (Redis Cloud `redis://` URL)
 - `WEBHOOK_ENCRYPTION_KEYS` (must match `apps/api`)
 - `WEBHOOK_ENCRYPTION_ACTIVE_KEY_VERSION` (`1`)

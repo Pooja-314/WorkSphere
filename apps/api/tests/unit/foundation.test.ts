@@ -85,6 +85,116 @@ describe('Phase 2A — Environment Validation (Zod)', () => {
     ).toThrow(/MUST NOT use privileged or migration role "worksphere_bootstrap"/);
   });
 
+  it('accepts valid Supavisor <role>.<project-ref> usernames on *.pooler.supabase.com and enforces strict security checks', () => {
+    const projectRef = 'czlhkdtwroxgrihayro';
+    const otherRef = 'abcdefghijklmnopqrs';
+    const poolerHost = 'aws-0-ap-northeast-1.pooler.supabase.com:5432/postgres?sslmode=require';
+
+    // Valid Supavisor Session Pooler URLs across all three runtime roles
+    const parsed = parseEnv(
+      makeValidRawEnv({
+        SUPABASE_PROJECT_REF: projectRef,
+        DATABASE_URL: `postgresql://worksphere_app.${projectRef}:app_pass@${poolerHost}`,
+        DATABASE_AUTH_URL: `postgresql://worksphere_authenticator.${projectRef}:auth_pass@${poolerHost}`,
+        DATABASE_PLATFORM_AUDIT_URL: `postgresql://worksphere_platform_auditor.${projectRef}:audit_pass@${poolerHost}`,
+      }),
+    );
+    expect(parsed.SUPABASE_PROJECT_REF).toBe(projectRef);
+
+    // Wrong project reference against SUPABASE_PROJECT_REF
+    expect(() =>
+      parseEnv(
+        makeValidRawEnv({
+          SUPABASE_PROJECT_REF: projectRef,
+          DATABASE_URL: `postgresql://worksphere_app.${otherRef}:app_pass@${poolerHost}`,
+          DATABASE_AUTH_URL: `postgresql://worksphere_authenticator.${projectRef}:auth_pass@${poolerHost}`,
+          DATABASE_PLATFORM_AUDIT_URL: `postgresql://worksphere_platform_auditor.${projectRef}:audit_pass@${poolerHost}`,
+        }),
+      ),
+    ).toThrow(/does not match expected project reference/);
+
+    // Mismatched project references across DB URLs even when SUPABASE_PROJECT_REF is unset
+    expect(() =>
+      parseEnv(
+        makeValidRawEnv({
+          DATABASE_URL: `postgresql://worksphere_app.${projectRef}:app_pass@${poolerHost}`,
+          DATABASE_AUTH_URL: `postgresql://worksphere_authenticator.${otherRef}:auth_pass@${poolerHost}`,
+          DATABASE_PLATFORM_AUDIT_URL: `postgresql://worksphere_platform_auditor.${projectRef}:audit_pass@${poolerHost}`,
+        }),
+      ),
+    ).toThrow(/does not match expected project reference/);
+
+    // Privileged / admin usernames with Supavisor suffix must always be rejected
+    for (const priv of ['postgres', 'worksphere_admin', 'worksphere_bootstrap']) {
+      expect(() =>
+        parseEnv(
+          makeValidRawEnv({
+            DATABASE_URL: `postgresql://${priv}.${projectRef}:pass@${poolerHost}`,
+          }),
+        ),
+      ).toThrow(/MUST NOT use privileged or migration role/);
+    }
+
+    // Unexpected role (plain or Supavisor-suffixed)
+    expect(() =>
+      parseEnv(
+        makeValidRawEnv({
+          DATABASE_URL: `postgresql://unrelated_role.${projectRef}:pass@${poolerHost}`,
+        }),
+      ),
+    ).toThrow(/must authenticate as "worksphere_app"/);
+
+    expect(() =>
+      parseEnv(
+        makeValidRawEnv({
+          DATABASE_AUTH_URL: `postgresql://worksphere_app.${projectRef}:pass@${poolerHost}`,
+        }),
+      ),
+    ).toThrow(/must authenticate as "worksphere_authenticator"/);
+
+    // Malformed usernames & non-Supavisor host rejection
+    for (const badUrl of [
+      `postgresql://worksphere_app.:pass@${poolerHost}`,
+      `postgresql://worksphere_app.short:pass@${poolerHost}`,
+      `postgresql://worksphere_app.a.b:pass@${poolerHost}`,
+      `postgresql://worksphere_app.${projectRef}:pass@127.0.0.1:5432/worksphere`,
+      `postgresql://:pass@${poolerHost}`,
+    ]) {
+      expect(() => parseEnv(makeValidRawEnv({ DATABASE_URL: badUrl }))).toThrow();
+    }
+  });
+
+  it('accepts Neon pooled URLs with TLS and rejects neondb_owner or missing sslmode', () => {
+    const neonHost = 'ep-demo-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=require';
+    const parsed = parseEnv(
+      makeValidRawEnv({
+        DATABASE_URL: `postgresql://worksphere_app:app_pass@${neonHost}`,
+        DATABASE_AUTH_URL: `postgresql://worksphere_authenticator:auth_pass@${neonHost}`,
+        DATABASE_PLATFORM_AUDIT_URL: `postgresql://worksphere_platform_auditor:audit_pass@${neonHost}`,
+      }),
+    );
+    expect(parsed.DATABASE_URL).toContain('.neon.tech');
+
+    // Reject privileged Neon owner role at runtime
+    expect(() =>
+      parseEnv(
+        makeValidRawEnv({
+          DATABASE_URL: `postgresql://neondb_owner:pass@${neonHost}`,
+        }),
+      ),
+    ).toThrow(/MUST NOT use privileged or migration role "neondb_owner"/);
+
+    // Reject Neon URL without TLS sslmode
+    expect(() =>
+      parseEnv(
+        makeValidRawEnv({
+          DATABASE_URL:
+            'postgresql://worksphere_app:app_pass@ep-demo-pooler.ap-southeast-1.aws.neon.tech/neondb',
+        }),
+      ),
+    ).toThrow(/must enforce TLS/);
+  });
+
   it('rejects weak or placeholder JWT_ACCESS_SECRET and wildcard CORS_ORIGINS', () => {
     expect(() => parseEnv(makeValidRawEnv({ JWT_ACCESS_SECRET: 'too-short-secret' }))).toThrow(
       /at least 32 characters/,

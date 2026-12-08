@@ -8,7 +8,39 @@ const FORBIDDEN_WORKER_DB_USERS = new Set([
   'worksphere_authenticator',
   'worksphere_platform_auditor',
   'postgres',
+  'neondb_owner',
+  'neon_superuser',
 ]);
+
+const SUPAVISOR_PROJECT_REF_REGEX = /^[a-z0-9]{15,32}$/;
+const VALID_MANAGED_SSL_MODES = new Set(['require', 'verify-ca', 'verify-full']);
+
+function isSupavisorPoolerHost(hostname: string): boolean {
+  return hostname.toLowerCase().endsWith('.pooler.supabase.com');
+}
+
+function isNeonHost(hostname: string): boolean {
+  return hostname.toLowerCase().endsWith('.neon.tech');
+}
+
+function extractSupavisorProjectRef(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    const username = decodeURIComponent(parsed.username);
+    const parts = username.split('.');
+    const candidateRef = parts[1];
+    if (
+      parts.length === 2 &&
+      candidateRef !== undefined &&
+      SUPAVISOR_PROJECT_REF_REGEX.test(candidateRef)
+    ) {
+      return candidateRef;
+    }
+  } catch {
+    // URL errors are reported by validateWorkerDatabaseUrl
+  }
+  return null;
+}
 
 function validateWorkerDatabaseUrl(rawUrl: string, ctx: z.RefinementCtx): void {
   let parsed: URL;
@@ -31,7 +63,26 @@ function validateWorkerDatabaseUrl(rawUrl: string, ctx: z.RefinementCtx): void {
   }
 
   const username = decodeURIComponent(parsed.username);
-  if (FORBIDDEN_WORKER_DB_USERS.has(username)) {
+  if (!username) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Worker DATABASE_URL must authenticate as "worksphere_app", got "<empty>"',
+    });
+    return;
+  }
+
+  const dotParts = username.split('.');
+  if (dotParts.length > 2) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: `Worker DATABASE_URL has a malformed database username "${username}"`,
+    });
+    return;
+  }
+
+  const baseRole = dotParts[0] ?? '';
+  const projectRef = dotParts[1];
+  if (FORBIDDEN_WORKER_DB_USERS.has(baseRole)) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       message: `Worker DATABASE_URL MUST NOT use role "${username}"`,
@@ -39,11 +90,31 @@ function validateWorkerDatabaseUrl(rawUrl: string, ctx: z.RefinementCtx): void {
     return;
   }
 
-  if (username !== 'worksphere_app') {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: `Worker DATABASE_URL must authenticate as "worksphere_app", got "${username || '<empty>'}"`,
-    });
+  if (dotParts.length === 1) {
+    if (baseRole !== 'worksphere_app') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Worker DATABASE_URL must authenticate as "worksphere_app", got "${username}"`,
+      });
+    }
+  } else {
+    if (baseRole !== 'worksphere_app') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Worker DATABASE_URL must authenticate as "worksphere_app" (or "worksphere_app.<project-ref>" on Supavisor), got "${username}"`,
+      });
+    } else if (!projectRef || !SUPAVISOR_PROJECT_REF_REGEX.test(projectRef)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Worker DATABASE_URL has an invalid Supavisor project reference in username "${username}"`,
+      });
+    } else if (!isSupavisorPoolerHost(parsed.hostname)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          'Worker DATABASE_URL may only use Supavisor "<role>.<project-ref>" usernames with a *.pooler.supabase.com host',
+      });
+    }
   }
 
   if (!parsed.password) {
@@ -58,6 +129,17 @@ function validateWorkerDatabaseUrl(rawUrl: string, ctx: z.RefinementCtx): void {
       code: z.ZodIssueCode.custom,
       message: 'DATABASE_URL must specify a target database name',
     });
+  }
+
+  if (isNeonHost(parsed.hostname)) {
+    const sslmode = (parsed.searchParams.get('sslmode') ?? '').toLowerCase();
+    if (!VALID_MANAGED_SSL_MODES.has(sslmode)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          'Worker DATABASE_URL targeting Neon must enforce TLS via sslmode=require, verify-ca, or verify-full',
+      });
+    }
   }
 }
 
@@ -88,6 +170,18 @@ const workerEnvSchema = z
       .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
       .default('info'),
     DATABASE_URL: z.string().min(1).superRefine(validateWorkerDatabaseUrl),
+    SUPABASE_PROJECT_REF: z
+      .preprocess(
+        (val) => (val === '' || val === undefined ? undefined : val),
+        z
+          .string()
+          .regex(
+            SUPAVISOR_PROJECT_REF_REGEX,
+            'SUPABASE_PROJECT_REF must be 15-32 lowercase alphanumeric characters',
+          )
+          .optional(),
+      )
+      .optional(),
     REDIS_URL: z.string().min(1).default('redis://127.0.0.1:6379').superRefine(validateRedisUrl),
 
     OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(50).max(60_000).default(1000),
@@ -125,6 +219,14 @@ const workerEnvSchema = z
       .optional(),
   })
   .superRefine((data, ctx) => {
+    const dbRef = extractSupavisorProjectRef(data.DATABASE_URL);
+    if (data.SUPABASE_PROJECT_REF && dbRef !== null && dbRef !== data.SUPABASE_PROJECT_REF) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['DATABASE_URL'],
+        message: `DATABASE_URL Supavisor project reference "${dbRef}" does not match expected SUPABASE_PROJECT_REF "${data.SUPABASE_PROJECT_REF}"`,
+      });
+    }
     if (data.NODE_ENV === 'production' && !data.WEBHOOK_ENCRYPTION_KEYS) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

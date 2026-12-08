@@ -33,6 +33,72 @@ describe('Phase 4A — Worker Environment & Deterministic Job ID Unit Suite', ()
     }
   });
 
+  it('accepts valid Supavisor worksphere_app.<project-ref> and rejects invalid/privileged usernames', () => {
+    const projectRef = 'czlhkdtwroxgrihayro';
+    const otherRef = 'abcdefghijklmnopqrs';
+    const poolerHost = 'aws-0-ap-northeast-1.pooler.supabase.com:5432/postgres?sslmode=require';
+
+    const parsed = parseWorkerEnv({
+      ...validEnv,
+      SUPABASE_PROJECT_REF: projectRef,
+      DATABASE_URL: `postgresql://worksphere_app.${projectRef}:secretpass@${poolerHost}`,
+    });
+    expect(parsed.SUPABASE_PROJECT_REF).toBe(projectRef);
+
+    // Wrong project reference
+    expect(() =>
+      parseWorkerEnv({
+        ...validEnv,
+        SUPABASE_PROJECT_REF: projectRef,
+        DATABASE_URL: `postgresql://worksphere_app.${otherRef}:secretpass@${poolerHost}`,
+      }),
+    ).toThrow(/does not match expected SUPABASE_PROJECT_REF/);
+
+    // Privileged / forbidden roles with Supavisor suffix
+    for (const forbiddenRole of ['postgres', 'worksphere_admin', 'worksphere_authenticator']) {
+      expect(() =>
+        parseWorkerEnv({
+          ...validEnv,
+          DATABASE_URL: `postgresql://${forbiddenRole}.${projectRef}:secretpass@${poolerHost}`,
+        }),
+      ).toThrow(/MUST NOT use role/);
+    }
+
+    // Unexpected role, malformed usernames, missing username, and non-pooler host
+    for (const badUrl of [
+      `postgresql://other_role.${projectRef}:secretpass@${poolerHost}`,
+      `postgresql://worksphere_app.:secretpass@${poolerHost}`,
+      `postgresql://worksphere_app.short:secretpass@${poolerHost}`,
+      `postgresql://worksphere_app.a.b:secretpass@${poolerHost}`,
+      `postgresql://worksphere_app.${projectRef}:secretpass@127.0.0.1:5432/worksphere`,
+      `postgresql://:secretpass@${poolerHost}`,
+    ]) {
+      expect(() => parseWorkerEnv({ ...validEnv, DATABASE_URL: badUrl })).toThrow();
+    }
+  });
+
+  it('accepts Neon pooled URLs with TLS and rejects neondb_owner or missing sslmode', () => {
+    const neonUrl =
+      'postgresql://worksphere_app:secretpass@ep-demo-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=require';
+    expect(parseWorkerEnv({ ...validEnv, DATABASE_URL: neonUrl }).DATABASE_URL).toBe(neonUrl);
+
+    expect(() =>
+      parseWorkerEnv({
+        ...validEnv,
+        DATABASE_URL:
+          'postgresql://neondb_owner:secretpass@ep-demo-pooler.ap-southeast-1.aws.neon.tech/neondb?sslmode=require',
+      }),
+    ).toThrow(/MUST NOT use role "neondb_owner"/);
+
+    expect(() =>
+      parseWorkerEnv({
+        ...validEnv,
+        DATABASE_URL:
+          'postgresql://worksphere_app:secretpass@ep-demo-pooler.ap-southeast-1.aws.neon.tech/neondb',
+      }),
+    ).toThrow(/must enforce TLS/);
+  });
+
   it('derives deterministic, colon-free SHA-256 BullMQ job IDs', () => {
     const id1 = deriveDeterministicJobId('task.created:1234:v1', 'outbox');
     const id2 = deriveDeterministicJobId('task.created:1234:v1', 'outbox');
