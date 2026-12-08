@@ -105,12 +105,13 @@ END
 $$;
 
 -- Allow managed `postgres` role to administer objects created by `worksphere_admin`
--- (worksphere_admin has NOINHERIT and gains zero privileges from `postgres`).
-GRANT worksphere_admin TO postgres;
+-- with explicit PG 17 membership options (worksphere_admin has NOINHERIT and gains
+-- zero privileges from `postgres`).
+GRANT worksphere_admin TO postgres WITH INHERIT TRUE, SET TRUE;
 
--- 2. Lock down unnecessary PUBLIC privileges on database and public schema
+-- 2. Lock down unnecessary PUBLIC CREATE on public schema (preserve Supabase's
+--    database-level PUBLIC CONNECT/TEMPORARY and public schema PUBLIC USAGE)
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-REVOKE ALL ON DATABASE postgres FROM PUBLIC;
 
 -- 3. Explicit least-privilege database and schema grants
 -- worksphere_admin: migration/DDL owner role (creates tables + `private` schema)
@@ -122,7 +123,7 @@ GRANT CONNECT ON DATABASE postgres TO worksphere_app;
 GRANT USAGE ON SCHEMA public TO worksphere_app;
 REVOKE CREATE ON SCHEMA public FROM worksphere_app;
 
--- worksphere_authenticator: CONNECT only; ZERO USAGE on public schema
+-- worksphere_authenticator: CONNECT only; zero table/sequence grants in public
 GRANT CONNECT ON DATABASE postgres TO worksphere_authenticator;
 REVOKE ALL ON SCHEMA public FROM worksphere_authenticator;
 

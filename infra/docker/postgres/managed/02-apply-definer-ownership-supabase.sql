@@ -90,6 +90,8 @@ DECLARE
   v_definer_super BOOLEAN;
   v_definer_bypassrls BOOLEAN;
   v_unprotected_tables INT;
+  v_auth_table_privs INT;
+  v_auth_seq_privs INT;
   v_bad_funcs INT;
   v_public_exec_count INT;
 BEGIN
@@ -118,18 +120,19 @@ BEGIN
     RAISE EXCEPTION 'SECURITY ASSERTION FAILED: worksphere_auth_definer must exist with NOLOGIN, NOSUPERUSER, NOBYPASSRLS';
   END IF;
 
-  -- Assert every tenant-scoped table in public has RLS and FORCE RLS enabled
+  -- Assert every WorkSphere-owned tenant table in public has RLS and FORCE RLS enabled
   -- (excluding Prisma metadata and platform_audit_logs, which uses table-level role separation)
   SELECT COUNT(*) INTO v_unprotected_tables
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = 'public'
     AND c.relkind = 'r'
+    AND pg_catalog.pg_get_userbyid(c.relowner) = 'worksphere_admin'
     AND c.relname NOT IN ('_prisma_migrations', 'platform_audit_logs')
     AND (c.relrowsecurity IS DISTINCT FROM TRUE OR c.relforcerowsecurity IS DISTINCT FROM TRUE);
 
   IF v_unprotected_tables <> 0 THEN
-    RAISE EXCEPTION 'RLS ASSERTION FAILED: % table(s) in public missing ENABLE/FORCE ROW LEVEL SECURITY', v_unprotected_tables;
+    RAISE EXCEPTION 'RLS ASSERTION FAILED: % WorkSphere table(s) in public missing ENABLE/FORCE ROW LEVEL SECURITY', v_unprotected_tables;
   END IF;
 
   -- Assert effective table-level privilege separation on public.platform_audit_logs
@@ -154,9 +157,44 @@ BEGIN
     RAISE EXCEPTION 'PRIVILEGE ASSERTION FAILED: worksphere_app must have USAGE only (no CREATE) on schema private';
   END IF;
 
-  -- Assert worksphere_authenticator has NO USAGE on public schema
-  IF pg_catalog.has_schema_privilege('worksphere_authenticator', 'public', 'USAGE') THEN
-    RAISE EXCEPTION 'PRIVILEGE ASSERTION FAILED: worksphere_authenticator must NOT have USAGE on schema public';
+  -- Assert worksphere_authenticator has ZERO effective relation or sequence privileges
+  -- on WorkSphere-owned objects in public (Supabase grants PUBLIC USAGE on public,
+  -- so object-level isolation is enforced and asserted directly across tables,
+  -- partitioned tables, views, materialized views, foreign tables, and sequences)
+  SELECT COUNT(*) INTO v_auth_table_privs
+  FROM pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public'
+    AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+    AND pg_catalog.pg_get_userbyid(c.relowner) = 'worksphere_admin'
+    AND (
+      pg_catalog.has_table_privilege('worksphere_authenticator', c.oid, 'SELECT')
+      OR pg_catalog.has_table_privilege('worksphere_authenticator', c.oid, 'INSERT')
+      OR pg_catalog.has_table_privilege('worksphere_authenticator', c.oid, 'UPDATE')
+      OR pg_catalog.has_table_privilege('worksphere_authenticator', c.oid, 'DELETE')
+      OR pg_catalog.has_table_privilege('worksphere_authenticator', c.oid, 'TRUNCATE')
+      OR pg_catalog.has_table_privilege('worksphere_authenticator', c.oid, 'REFERENCES')
+      OR pg_catalog.has_table_privilege('worksphere_authenticator', c.oid, 'TRIGGER')
+    );
+
+  IF v_auth_table_privs <> 0 THEN
+    RAISE EXCEPTION 'PRIVILEGE ASSERTION FAILED: worksphere_authenticator has relation privileges on % WorkSphere object(s) in public', v_auth_table_privs;
+  END IF;
+
+  SELECT COUNT(*) INTO v_auth_seq_privs
+  FROM pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public'
+    AND c.relkind = 'S'
+    AND pg_catalog.pg_get_userbyid(c.relowner) = 'worksphere_admin'
+    AND (
+      pg_catalog.has_sequence_privilege('worksphere_authenticator', c.oid, 'USAGE')
+      OR pg_catalog.has_sequence_privilege('worksphere_authenticator', c.oid, 'SELECT')
+      OR pg_catalog.has_sequence_privilege('worksphere_authenticator', c.oid, 'UPDATE')
+    );
+
+  IF v_auth_seq_privs <> 0 THEN
+    RAISE EXCEPTION 'PRIVILEGE ASSERTION FAILED: worksphere_authenticator has sequence privileges on % WorkSphere sequence(s) in public', v_auth_seq_privs;
   END IF;
 
   -- Assert all 8 private.* functions are SECURITY DEFINER, owned by postgres,
