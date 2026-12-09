@@ -1,0 +1,19 @@
+{
+  "organization_id": "11111111-1111-4111-8111-111111111111",
+  "window_days": 14,
+  "total_tasks": 10,
+  "completed_tasks": 6,
+  "completed_in_window": 5,
+  "velocity_per_day": 0.3571,
+  "completion_rate": 0.6,
+  "overdue_count": 2,
+  "overdue_rate": 0.5,
+  "on_time_delivery_rate": 0.8333,
+  "avg_cycle_time_hours": 56.0,
+  "status_breakdown": {
+    "BLOCKED": 1,
+    "DONE": 6,
+    "IN_PROGRESS": 2,
+    "TODO": 1
+  }
+}

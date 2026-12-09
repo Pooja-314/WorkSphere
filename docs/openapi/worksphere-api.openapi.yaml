@@ -1,0 +1,2131 @@
+openapi: 3.1.0
+info:
+  title: WorkSphere Multi-Tenant Workspace & Project Management API
+  version: 1.0.0
+  description: |
+    Production-hardened, multi-tenant REST & Server-Sent Events (SSE) API for WorkSphere.
+
+    ## Security & Multi-Tenancy
+    - **Authentication**: Short-lived HS256 JWT Bearer access tokens (`Authorization: Bearer <token>`) paired with rotating, signed `HttpOnly` refresh cookies (`ws_refresh_token`).
+    - **Tenant Isolation**: Every tenant-scoped endpoint verifies active PostgreSQL membership (`public.memberships`) server-side and executes all queries inside a transaction-local PostgreSQL FORCE Row-Level Security (`SET LOCAL app.current_org_id`) boundary.
+    - **RBAC**: Deny-by-default organization roles (`OWNER`, `PROJECT_MANAGER`, `TEAM_MEMBER`, `AUDITOR`) plus platform admin separation (`isPlatformAdmin`).
+    - **Rate Limiting**: All `/api/v1/*` routes enforce sliding-window rate limits (default 100 req/min general, 20 req/min auth & invitations) and emit standard `RateLimit-*` headers.
+    - **Correlation IDs**: Every request/response carries `X-Request-Id` for end-to-end audit and log correlation.
+    - **Inbound Billing Webhooks**: Signed with `X-WorkSphere-Billing-Signature: t=<unix>,v1=<hmac_sha256_hex>` (300-second replay window, constant-time verification, idempotent deduplication via `public.webhook_events`).
+  contact:
+    name: WorkSphere Platform Engineering
+    email: engineering@worksphere.local
+  license:
+    name: MIT
+    identifier: MIT
+
+servers:
+  - url: http://localhost:4000
+    description: Local development server
+
+tags:
+  - name: Health
+    description: Liveness and readiness probes
+  - name: Auth
+    description: Registration, login, rotating refresh tokens, logout, and current user profile
+  - name: Organizations
+    description: Multi-tenant organization creation, switching, and settings
+  - name: Memberships
+    description: Organization membership listing, role management, removal, and self-leave
+  - name: Invitations
+    description: Owner-managed organization invitations and token-bound acceptance
+  - name: Teams
+    description: Tenant-scoped teams and team membership management
+  - name: Projects
+    description: Tenant-scoped projects and project milestones
+  - name: Tasks
+    description: Project tasks, subtasks, optimistic concurrency (`version`), and immutable activity timeline
+  - name: Comments
+    description: Task discussion comments
+  - name: Attachments
+    description: Binary task attachments stored in S3/MinIO object storage
+  - name: Notifications
+    description: Per-user in-app notifications and unread counters
+  - name: Workflows
+    description: Event-driven workflow automation rules and execution history
+  - name: Webhooks
+    description: Tenant-scoped outbound webhook endpoints, secret rotation, and delivery replay
+  - name: Realtime
+    description: Tenant-isolated Server-Sent Events (SSE) live update stream
+  - name: Billing
+    description: Sandbox billing subscription status, checkout intent, and signed inbound webhooks
+  - name: Analytics
+    description: Tenant-scoped delivery, workload, and project-health telemetry computed via FastAPI analytics service
+  - name: Audit Logs
+    description: Append-only tenant audit logs and platform-wide audit logs
+  - name: Documentation
+    description: OpenAPI 3.1 specification and interactive Swagger UI
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Short-lived HS256 JWT access token returned by `/api/v1/auth/login`, `/register`, or `/refresh`.
+    RefreshCookieAuth:
+      type: apiKey
+      in: cookie
+      name: ws_refresh_token
+      description: Signed, `HttpOnly`, `SameSite=Lax` rotating refresh token cookie. Requires trusted `Origin` header.
+    BillingWebhookSignature:
+      type: apiKey
+      in: header
+      name: X-WorkSphere-Billing-Signature
+      description: |
+        HMAC-SHA256 webhook signature header formatted as `t=<unix_seconds>,v1=<hex_digest>`,
+        where the signed string is `${t}.${rawJsonBody}`. Replay window is 300 seconds.
+
+  parameters:
+    OrgIdParam:
+      name: orgId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Target organization UUID.
+    LimitParam:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+      description: Maximum number of items to return.
+    OffsetParam:
+      name: offset
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+      description: Number of items to skip for pagination.
+
+  headers:
+    XRequestId:
+      description: Request correlation identifier echoed on every response.
+      schema:
+        type: string
+        format: uuid
+    RateLimitLimit:
+      description: Maximum requests allowed in the current rate-limit window.
+      schema:
+        type: integer
+    RateLimitRemaining:
+      description: Remaining requests in the current rate-limit window.
+      schema:
+        type: integer
+    RateLimitReset:
+      description: Seconds until the current rate-limit window resets.
+      schema:
+        type: integer
+
+  schemas:
+    OrganizationRole:
+      type: string
+      enum: [OWNER, PROJECT_MANAGER, TEAM_MEMBER, AUDITOR]
+    PlanTier:
+      type: string
+      enum: [FREE, PRO, ENTERPRISE]
+    ProjectStatus:
+      type: string
+      enum: [ACTIVE, ON_HOLD, COMPLETED, ARCHIVED]
+    MilestoneStatus:
+      type: string
+      enum: [OPEN, COMPLETED, ARCHIVED]
+    TaskStatus:
+      type: string
+      enum: [TODO, IN_PROGRESS, IN_REVIEW, DONE, BLOCKED]
+    TaskPriority:
+      type: string
+      enum: [LOW, MEDIUM, HIGH, URGENT]
+    PaginationMeta:
+      type: object
+      required: [total, limit, offset]
+      properties:
+        total:
+          type: integer
+          example: 42
+        limit:
+          type: integer
+          example: 20
+        offset:
+          type: integer
+          example: 0
+    ErrorResponse:
+      type: object
+      required: [error, requestId]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: FORBIDDEN
+            message:
+              type: string
+              example: You do not have permission to perform this action
+            details:
+              type: array
+              items:
+                type: object
+                additionalProperties: true
+        requestId:
+          type: string
+          format: uuid
+    ValidationErrorResponse:
+      type: object
+      required: [error, requestId]
+      properties:
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code:
+              type: string
+              example: VALIDATION_ERROR
+            message:
+              type: string
+              example: Request validation failed
+            details:
+              type: array
+              items:
+                type: object
+                properties:
+                  location:
+                    type: string
+                    enum: [body, query, params]
+                  path:
+                    type: string
+                  message:
+                    type: string
+        requestId:
+          type: string
+          format: uuid
+    UserDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        fullName:
+          type: string
+        isPlatformAdmin:
+          type: boolean
+        isActive:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+    OrganizationDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        slug:
+          type: string
+        planTier:
+          $ref: '#/components/schemas/PlanTier'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    TaskDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        organizationId:
+          type: string
+          format: uuid
+        projectId:
+          type: string
+          format: uuid
+        milestoneId:
+          type: [string, 'null']
+          format: uuid
+        parentTaskId:
+          type: [string, 'null']
+          format: uuid
+        assigneeId:
+          type: [string, 'null']
+          format: uuid
+        title:
+          type: string
+        description:
+          type: [string, 'null']
+        status:
+          $ref: '#/components/schemas/TaskStatus'
+        priority:
+          $ref: '#/components/schemas/TaskPriority'
+        dueDate:
+          type: [string, 'null']
+          format: date-time
+        version:
+          type: integer
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    BillingWebhookPayload:
+      type: object
+      required: [eventId, type, organizationId, planTier, timestamp]
+      properties:
+        eventId:
+          type: string
+          example: evt_sbx_001
+        type:
+          type: string
+          enum: [subscription.upgraded, subscription.downgraded, subscription.canceled]
+        organizationId:
+          type: string
+          format: uuid
+        planTier:
+          $ref: '#/components/schemas/PlanTier'
+        timestamp:
+          oneOf:
+            - type: string
+              format: date-time
+            - type: integer
+          example: '2026-12-06T18:00:00.000Z'
+    BillingWebhookResult:
+      type: object
+      properties:
+        webhookEventId:
+          type: [string, 'null']
+          format: uuid
+        eventId:
+          type: string
+        organizationId:
+          type: string
+          format: uuid
+        type:
+          type: string
+        previousPlanTier:
+          $ref: '#/components/schemas/PlanTier'
+        planTier:
+          $ref: '#/components/schemas/PlanTier'
+        status:
+          type: string
+          enum: [RECEIVED, PROCESSED, FAILED]
+        duplicate:
+          type: boolean
+        processed:
+          type: boolean
+        processedAt:
+          type: [string, 'null']
+          format: date-time
+        requestId:
+          type: string
+          format: uuid
+    BillingSubscriptionResponse:
+      type: object
+      properties:
+        subscription:
+          type: object
+          properties:
+            organizationId:
+              type: string
+              format: uuid
+            planTier:
+              $ref: '#/components/schemas/PlanTier'
+            updatedAt:
+              type: string
+              format: date-time
+            recentWebhookEvents:
+              type: array
+              items:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  provider:
+                    type: string
+                    example: sandbox
+                  externalEventId:
+                    type: string
+                  status:
+                    type: string
+                    enum: [RECEIVED, PROCESSED, FAILED]
+                  errorMessage:
+                    type: [string, 'null']
+                  receivedAt:
+                    type: string
+                    format: date-time
+                  processedAt:
+                    type: [string, 'null']
+                    format: date-time
+        requestId:
+          type: string
+          format: uuid
+    AuditLogDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        actorId:
+          type: [string, 'null']
+          format: uuid
+        action:
+          type: string
+        resourceType:
+          type: string
+        resourceId:
+          type: [string, 'null']
+        metadata:
+          type: [object, 'null']
+          additionalProperties: true
+        correlationId:
+          type: string
+        ipAddress:
+          type: [string, 'null']
+        createdAt:
+          type: string
+          format: date-time
+
+  responses:
+    ValidationError:
+      description: Request validation failed
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ValidationErrorResponse'
+    Unauthorized:
+      description: Missing, expired, or invalid credentials/signature
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Insufficient permissions or tenant access denied
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/XRequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Resource not found within the authorized tenant boundary
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    RateLimitExceeded:
+      description: Rate limit exceeded for the current window
+      headers:
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimitReset'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: RATE_LIMIT_EXCEEDED
+              message: Too many requests, please try again later
+            requestId: 3d2e8c10-9a76-4c3f-a8c1-0c8b2b10c4a2
+
+paths:
+  # ===========================================================================
+  # Health Probes
+  # ===========================================================================
+  /health:
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      responses:
+        '200':
+          description: API process is healthy
+          content:
+            application/json:
+              example:
+                status: ok
+                timestamp: '2026-12-06T18:00:00.000Z'
+
+  /ready:
+    get:
+      tags: [Health]
+      summary: Readiness probe (verifies PostgreSQL connectivity)
+      responses:
+        '200':
+          description: Service and database pools are ready
+        '503':
+          description: Database dependency unavailable
+
+  /metrics:
+    get:
+      tags: [Health]
+      summary: Internal bounded-cardinality operational metrics (loopback or X-Service-Token only; not exposed publicly by Caddy)
+      parameters:
+        - name: X-Service-Token
+          in: header
+          required: false
+          description: Required for non-loopback internal scrapers (matched via constant-time comparison against ANALYTICS_SERVICE_TOKEN).
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Operational metrics snapshot (uptime, memory, HTTP status classes, latency aggregates)
+        '403':
+          description: Caller is neither loopback nor authorized via X-Service-Token
+
+  # ===========================================================================
+  # Documentation
+  # ===========================================================================
+  /api/v1/openapi.yaml:
+    get:
+      tags: [Documentation]
+      summary: Download OpenAPI 3.1.0 YAML specification
+      responses:
+        '200':
+          description: OpenAPI YAML document
+          content:
+            application/yaml:
+              schema:
+                type: string
+
+  /api/v1/docs:
+    get:
+      tags: [Documentation]
+      summary: Interactive Swagger UI documentation page
+      responses:
+        '200':
+          description: HTML documentation viewer
+          content:
+            text/html:
+              schema:
+                type: string
+
+  # ===========================================================================
+  # Authentication
+  # ===========================================================================
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a new user account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, fullName]
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  minLength: 10
+                fullName:
+                  type: string
+            example:
+              email: alice@acme.example
+              password: StrongPassword!2026
+              fullName: Alice Mercer
+      responses:
+        '201':
+          description: Account created; returns JWT access token and sets refresh cookie
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '409':
+          description: Email already registered
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      summary: Authenticate with email and password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+            example:
+              email: owner@alpha.worksphere.local
+              password: Password123!
+      responses:
+        '200':
+          description: Authenticated; returns JWT access token and sets signed refresh cookie
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+
+  /api/v1/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate refresh cookie and issue a fresh JWT access token
+      security:
+        - RefreshCookieAuth: []
+      responses:
+        '200':
+          description: New access token issued and refresh token rotated
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke current refresh token session and clear cookie
+      security:
+        - RefreshCookieAuth: []
+      responses:
+        '200':
+          description: Session logged out
+
+  /api/v1/auth/logout-all:
+    post:
+      tags: [Auth]
+      summary: Revoke all active refresh token sessions for the authenticated user
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: All sessions revoked
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/auth/me:
+    get:
+      tags: [Auth]
+      summary: Get current authenticated user profile and organization memberships
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Current user profile
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user:
+                    $ref: '#/components/schemas/UserDto'
+                  requestId:
+                    type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ===========================================================================
+  # Organizations & Memberships
+  # ===========================================================================
+  /api/v1/organizations:
+    post:
+      tags: [Organizations]
+      summary: Create a new organization (caller becomes initial OWNER)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, slug]
+              properties:
+                name:
+                  type: string
+                slug:
+                  type: string
+            example:
+              name: Acme Robotics
+              slug: acme-robotics
+      responses:
+        '201':
+          description: Organization created
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '409':
+          description: Slug already taken
+    get:
+      tags: [Organizations]
+      summary: List organizations the authenticated user belongs to
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: List of user organizations
+
+  /api/v1/organizations/switch:
+    post:
+      tags: [Organizations]
+      summary: Verify and switch active organization context
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [organizationId]
+              properties:
+                organizationId:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: Active organization verified
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/organizations/{orgId}:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+    get:
+      tags: [Organizations]
+      summary: Get organization details
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Organization details
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    patch:
+      tags: [Organizations]
+      summary: Update organization settings (OWNER only)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+      responses:
+        '200':
+          description: Organization updated
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/organizations/{orgId}/members:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+    get:
+      tags: [Memberships]
+      summary: List organization members
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Organization members list
+
+  /api/v1/organizations/{orgId}/members/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: userId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Memberships]
+      summary: Get member details
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Member record
+    patch:
+      tags: [Memberships]
+      summary: Update member role (OWNER only)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role:
+                  $ref: '#/components/schemas/OrganizationRole'
+      responses:
+        '200':
+          description: Role updated
+    delete:
+      tags: [Memberships]
+      summary: Remove a member from the organization (OWNER only)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Member removed
+
+  /api/v1/organizations/{orgId}/leave:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+    post:
+      tags: [Memberships]
+      summary: Leave the organization (blocked for sole remaining OWNER)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Successfully left organization
+
+  # ===========================================================================
+  # Invitations
+  # ===========================================================================
+  /api/v1/organizations/{orgId}/invitations:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+    post:
+      tags: [Invitations]
+      summary: Send an email invitation to join the organization (OWNER only)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, role]
+              properties:
+                email:
+                  type: string
+                  format: email
+                role:
+                  $ref: '#/components/schemas/OrganizationRole'
+      responses:
+        '201':
+          description: Invitation created and email dispatched
+    get:
+      tags: [Invitations]
+      summary: List pending invitations (OWNER only)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Pending invitations list
+
+  /api/v1/organizations/{orgId}/invitations/{invitationId}:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: invitationId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      tags: [Invitations]
+      summary: Revoke a pending invitation (OWNER only)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Invitation revoked
+
+  /api/v1/invitations/validate:
+    post:
+      tags: [Invitations]
+      summary: Validate an invitation token for the authenticated invitee
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+      responses:
+        '200':
+          description: Invitation metadata
+
+  /api/v1/invitations/accept:
+    post:
+      tags: [Invitations]
+      summary: Accept a valid invitation token and join the organization
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+      responses:
+        '200':
+          description: Membership created
+
+  # ===========================================================================
+  # Teams
+  # ===========================================================================
+  /api/v1/organizations/{orgId}/teams:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+    post:
+      tags: [Teams]
+      summary: Create a team
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                description:
+                  type: string
+      responses:
+        '201':
+          description: Team created
+    get:
+      tags: [Teams]
+      summary: List organization teams
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/OffsetParam'
+      responses:
+        '200':
+          description: Paginated teams list
+
+  /api/v1/organizations/{orgId}/teams/{teamId}:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: teamId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Teams]
+      summary: Get team by ID
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Team details
+    patch:
+      tags: [Teams]
+      summary: Update team
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Team updated
+    delete:
+      tags: [Teams]
+      summary: Delete team
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Team deleted
+
+  /api/v1/organizations/{orgId}/teams/{teamId}/members:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: teamId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Teams]
+      summary: List team members
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Team members list
+    post:
+      tags: [Teams]
+      summary: Add an organization member to the team
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId]
+              properties:
+                userId:
+                  type: string
+                  format: uuid
+      responses:
+        '201':
+          description: Member added to team
+
+  /api/v1/organizations/{orgId}/teams/{teamId}/members/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: teamId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: userId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    delete:
+      tags: [Teams]
+      summary: Remove a member from the team
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Member removed from team
+
+  # ===========================================================================
+  # Projects & Milestones
+  # ===========================================================================
+  /api/v1/organizations/{orgId}/projects:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+    post:
+      tags: [Projects]
+      summary: Create a project
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                description:
+                  type: string
+                teamId:
+                  type: string
+                  format: uuid
+                status:
+                  $ref: '#/components/schemas/ProjectStatus'
+      responses:
+        '201':
+          description: Project created
+    get:
+      tags: [Projects]
+      summary: List projects
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/OffsetParam'
+      responses:
+        '200':
+          description: Paginated projects list
+
+  /api/v1/organizations/{orgId}/projects/{projectId}:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Projects]
+      summary: Get project by ID
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Project details
+    patch:
+      tags: [Projects]
+      summary: Update project
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Project updated
+    delete:
+      tags: [Projects]
+      summary: Delete project
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Project deleted
+
+  /api/v1/organizations/{orgId}/projects/{projectId}/milestones:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Projects]
+      summary: Create a project milestone
+      security:
+        - BearerAuth: []
+      responses:
+        '201':
+          description: Milestone created
+    get:
+      tags: [Projects]
+      summary: List project milestones
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/OffsetParam'
+      responses:
+        '200':
+          description: Paginated milestones list
+
+  /api/v1/organizations/{orgId}/projects/{projectId}/milestones/{milestoneId}:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: milestoneId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Projects]
+      summary: Get milestone by ID
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Milestone details
+    patch:
+      tags: [Projects]
+      summary: Update milestone
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Milestone updated
+    delete:
+      tags: [Projects]
+      summary: Delete milestone
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Milestone deleted
+
+  # ===========================================================================
+  # Tasks & Activities
+  # ===========================================================================
+  /api/v1/organizations/{orgId}/projects/{projectId}/tasks:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Tasks]
+      summary: Create a task (emits transactional outbox event & task activity)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title:
+                  type: string
+                description:
+                  type: string
+                status:
+                  $ref: '#/components/schemas/TaskStatus'
+                priority:
+                  $ref: '#/components/schemas/TaskPriority'
+                assigneeId:
+                  type: string
+                  format: uuid
+                milestoneId:
+                  type: string
+                  format: uuid
+                parentTaskId:
+                  type: string
+                  format: uuid
+                dueDate:
+                  type: string
+                  format: date-time
+      responses:
+        '201':
+          description: Task created
+    get:
+      tags: [Tasks]
+      summary: List tasks in a project
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/OffsetParam'
+      responses:
+        '200':
+          description: Paginated tasks list
+
+  /api/v1/organizations/{orgId}/tasks/{taskId}:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: taskId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Tasks]
+      summary: Get task by ID
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Task details
+    patch:
+      tags: [Tasks]
+      summary: Update task with optimistic concurrency (`expectedVersion`)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedVersion]
+              properties:
+                expectedVersion:
+                  type: integer
+                  minimum: 1
+                title:
+                  type: string
+                description:
+                  type: [string, 'null']
+                status:
+                  $ref: '#/components/schemas/TaskStatus'
+                priority:
+                  $ref: '#/components/schemas/TaskPriority'
+                assigneeId:
+                  type: [string, 'null']
+                  format: uuid
+      responses:
+        '200':
+          description: Task updated with incremented version
+        '409':
+          description: Optimistic concurrency version conflict
+    delete:
+      tags: [Tasks]
+      summary: Delete task
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Task deleted
+
+  /api/v1/organizations/{orgId}/tasks/{taskId}/activities:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: taskId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Tasks]
+      summary: List immutable task activity timeline
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/OffsetParam'
+      responses:
+        '200':
+          description: Paginated task activities
+
+  # ===========================================================================
+  # Comments & Attachments
+  # ===========================================================================
+  /api/v1/organizations/{orgId}/tasks/{taskId}/comments:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: taskId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Comments]
+      summary: Add a comment to a task
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body:
+                  type: string
+      responses:
+        '201':
+          description: Comment created
+    get:
+      tags: [Comments]
+      summary: List task comments
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Paginated task comments
+
+  /api/v1/organizations/{orgId}/comments/{commentId}:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: commentId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      tags: [Comments]
+      summary: Edit a comment (author or OWNER)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Comment updated
+    delete:
+      tags: [Comments]
+      summary: Delete a comment
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Comment deleted
+
+  /api/v1/organizations/{orgId}/tasks/{taskId}/attachments:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: taskId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Attachments]
+      summary: Upload a binary attachment to a task (raw body + `X-File-Name` header)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: X-File-Name
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '201':
+          description: Attachment uploaded
+    get:
+      tags: [Attachments]
+      summary: List task attachments
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Paginated task attachments
+
+  /api/v1/organizations/{orgId}/projects/{projectId}/attachments:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Attachments]
+      summary: List all attachments across a project
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Paginated project attachments
+
+  /api/v1/organizations/{orgId}/attachments/{attachmentId}:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: attachmentId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Attachments]
+      summary: Get attachment metadata
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Attachment metadata
+    delete:
+      tags: [Attachments]
+      summary: Delete attachment from metadata and object storage
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Attachment deleted
+
+  /api/v1/organizations/{orgId}/attachments/{attachmentId}/download:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: attachmentId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Attachments]
+      summary: Download attachment binary stream
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Binary attachment payload
+
+  # ===========================================================================
+  # Notifications
+  # ===========================================================================
+  /api/v1/organizations/{orgId}/notifications:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+    get:
+      tags: [Notifications]
+      summary: List authenticated caller's notifications in this organization
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/OffsetParam'
+      responses:
+        '200':
+          description: Paginated user notifications
+
+  /api/v1/organizations/{orgId}/notifications/unread-count:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+    get:
+      tags: [Notifications]
+      summary: Get unread notification count for caller
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Unread notification count
+
+  /api/v1/organizations/{orgId}/notifications/read-all:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+    post:
+      tags: [Notifications]
+      summary: Mark all caller notifications in this organization as read
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Marked as read
+
+  /api/v1/organizations/{orgId}/notifications/{notificationId}:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: notificationId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Notifications]
+      summary: Get a specific notification
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Notification details
+    delete:
+      tags: [Notifications]
+      summary: Delete a notification
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Notification deleted
+
+  /api/v1/organizations/{orgId}/notifications/{notificationId}/read:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: notificationId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    patch:
+      tags: [Notifications]
+      summary: Mark a single notification as read
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Notification marked read
+
+  # ===========================================================================
+  # Workflow Automation
+  # ===========================================================================
+  /api/v1/organizations/{orgId}/workflows:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+    post:
+      tags: [Workflows]
+      summary: Create a workflow automation rule
+      security:
+        - BearerAuth: []
+      responses:
+        '201':
+          description: Workflow rule created
+    get:
+      tags: [Workflows]
+      summary: List workflow automation rules
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Paginated workflow rules
+
+  /api/v1/organizations/{orgId}/workflows/{workflowId}:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: workflowId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Workflows]
+      summary: Get workflow rule by ID
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Workflow rule details
+    patch:
+      tags: [Workflows]
+      summary: Update workflow rule
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Workflow rule updated
+    delete:
+      tags: [Workflows]
+      summary: Delete workflow rule
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Workflow rule deleted
+
+  /api/v1/organizations/{orgId}/workflows/{workflowId}/executions:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: workflowId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Workflows]
+      summary: List execution history for a workflow rule
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Paginated workflow executions
+
+  # ===========================================================================
+  # Outbound Webhooks
+  # ===========================================================================
+  /api/v1/organizations/{orgId}/webhooks:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+    post:
+      tags: [Webhooks]
+      summary: Register an outbound webhook endpoint (SSRF-hardened, AES-256-GCM encrypted secret)
+      security:
+        - BearerAuth: []
+      responses:
+        '201':
+          description: Webhook endpoint created; signing secret returned once
+    get:
+      tags: [Webhooks]
+      summary: List outbound webhook endpoints
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Paginated webhook endpoints
+
+  /api/v1/organizations/{orgId}/webhooks/{webhookId}:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: webhookId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Webhooks]
+      summary: Get outbound webhook endpoint
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Webhook endpoint details
+    patch:
+      tags: [Webhooks]
+      summary: Update outbound webhook endpoint
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Webhook endpoint updated
+    delete:
+      tags: [Webhooks]
+      summary: Soft-delete outbound webhook endpoint
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Webhook endpoint deleted
+
+  /api/v1/organizations/{orgId}/webhooks/{webhookId}/rotate-secret:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: webhookId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Webhooks]
+      summary: Rotate outbound webhook signing secret
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: New signing secret returned once
+
+  /api/v1/organizations/{orgId}/webhooks/{webhookId}/reencrypt:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: webhookId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Webhooks]
+      summary: Re-encrypt stored webhook secret with the active keyring version
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Secret re-encrypted
+
+  /api/v1/organizations/{orgId}/webhooks/{webhookId}/deliveries:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: webhookId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Webhooks]
+      summary: List outbound deliveries for a webhook endpoint
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Paginated webhook deliveries
+
+  /api/v1/organizations/{orgId}/webhooks/deliveries/{deliveryId}:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: deliveryId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [Webhooks]
+      summary: Get outbound webhook delivery details
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Delivery details
+
+  /api/v1/organizations/{orgId}/webhooks/deliveries/{deliveryId}/replay:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - name: deliveryId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Webhooks]
+      summary: Replay a failed or dead-lettered outbound webhook delivery
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Delivery re-queued for dispatch
+
+  # ===========================================================================
+  # Real-Time Server-Sent Events (A07)
+  # ===========================================================================
+  /api/v1/organizations/{orgId}/events/stream:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+    get:
+      tags: [Realtime]
+      summary: Subscribe to tenant-isolated Server-Sent Events (SSE) stream
+      description: |
+        Opens a persistent `text/event-stream` connection strictly isolated to `:orgId`.
+        Requires `task:read` permission. Immediately emits a `connected` event with `requestId`,
+        followed by live `task.*`, `project.*`, `notification.*`, and `billing.*` events and
+        periodic SSE heartbeat comments.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Live Server-Sent Events stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              example: |
+                event: connected
+                data: {"organizationId":"20000000-0000-4000-8000-000000000001","userId":"10000000-0000-4000-8000-000000000011","requestId":"req-123","timestamp":"2026-12-06T18:00:00.000Z"}
+
+                id: evt-1
+                event: task.updated
+                data: {"id":"evt-1","type":"task.updated","organizationId":"20000000-0000-4000-8000-000000000001","timestamp":"2026-12-06T18:00:01.000Z","data":{"taskId":"30000000-0000-4000-8000-000000000001","status":"DONE"}}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          description: Maximum concurrent SSE listeners reached for this organization
+
+  # ===========================================================================
+  # Sandbox Billing & Signed Inbound Webhooks (A08)
+  # ===========================================================================
+  /api/v1/webhooks/billing/sandbox:
+    post:
+      tags: [Billing]
+      summary: Receive and idempotently process a signed sandbox billing webhook
+      description: |
+        Verifies `X-WorkSphere-Billing-Signature: t=<unix>,v1=<hex>` using HMAC-SHA256,
+        `crypto.timingSafeEqual`, and a 300-second replay window. Deduplicates deliveries
+        via `public.webhook_events (provider='sandbox', external_event_id)`, updates
+        `public.organizations.plan_tier`, writes `BILLING_PLAN_UPDATED` to `public.audit_logs`,
+        and transitions the webhook event `RECEIVED -> PROCESSED`.
+      security:
+        - BillingWebhookSignature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BillingWebhookPayload'
+            example:
+              eventId: evt_sbx_20261206_001
+              type: subscription.upgraded
+              organizationId: 20000000-0000-4000-8000-000000000001
+              planTier: PRO
+              timestamp: '2026-12-06T18:00:00.000Z'
+      responses:
+        '200':
+          description: Webhook processed (or acknowledged idempotently on duplicate delivery)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingWebhookResult'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/organizations/{orgId}/billing/subscription:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+    get:
+      tags: [Billing]
+      summary: Get current organization plan tier and recent inbound billing webhook events
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Subscription state and recent billing webhook events
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingSubscriptionResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/organizations/{orgId}/billing/checkout-intent:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+    post:
+      tags: [Billing]
+      summary: Create a sandbox plan-change checkout intent (OWNER only)
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [targetPlanTier]
+              properties:
+                targetPlanTier:
+                  $ref: '#/components/schemas/PlanTier'
+                billingEmail:
+                  type: string
+                  format: email
+                returnUrl:
+                  type: string
+                  format: uri
+            example:
+              targetPlanTier: PRO
+              billingEmail: billing@alpha.worksphere.local
+      responses:
+        '201':
+          description: Sandbox checkout intent created
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ===========================================================================
+  # Audit Logs
+  # ===========================================================================
+  /api/v1/organizations/{orgId}/audit-logs:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+      - $ref: '#/components/parameters/LimitParam'
+      - $ref: '#/components/parameters/OffsetParam'
+    get:
+      tags: [Audit Logs]
+      summary: List append-only tenant audit logs (OWNER and AUDITOR read-only)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Paginated tenant audit logs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  logs:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AuditLogDto'
+                  pagination:
+                    $ref: '#/components/schemas/PaginationMeta'
+                  requestId:
+                    type: string
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/platform/audit-logs:
+    get:
+      tags: [Audit Logs]
+      summary: List platform-wide audit logs (Platform Admin only)
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/OffsetParam'
+      responses:
+        '200':
+          description: Paginated platform audit logs
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/organizations/{orgId}/analytics/overview:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+    get:
+      tags: [Analytics]
+      summary: Get tenant-scoped delivery, workload, and project-health analytics
+      description: >-
+        Queries RLS-scoped projects and tasks for the organization from PostgreSQL and delegates
+        analytics calculations to the FastAPI analytics microservice (`/api/v1/analytics/delivery-summary`,
+        `/api/v1/analytics/workload`, and `/api/v1/analytics/project-health`) using server-to-server
+        `X-Service-Token` authentication. Fails closed with HTTP 502 when the upstream analytics service
+        is unavailable. Requires verified organization membership (`org:read` permission).
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Aggregated FastAPI analytics overview for the organization
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - source
+                  - organizationId
+                  - deliverySummary
+                  - workload
+                  - projectHealth
+                properties:
+                  source:
+                    type: string
+                    enum: [fastapi-analytics]
+                  organizationId:
+                    type: string
+                    format: uuid
+                  deliverySummary:
+                    type: object
+                    properties:
+                      organization_id: { type: string, format: uuid }
+                      window_days: { type: integer }
+                      total_tasks: { type: integer }
+                      completed_tasks: { type: integer }
+                      completed_in_window: { type: integer }
+                      velocity_per_day: { type: number }
+                      completion_rate: { type: number }
+                      overdue_count: { type: integer }
+                      overdue_rate: { type: number }
+                      on_time_delivery_rate: { type: number }
+                      avg_cycle_time_hours: { type: number, nullable: true }
+                      status_breakdown:
+                        type: object
+                        additionalProperties: { type: integer }
+                  workload:
+                    type: object
+                    properties:
+                      organization_id: { type: string, format: uuid }
+                      total_open_tasks: { type: integer }
+                      unassigned_open_tasks: { type: integer }
+                      overloaded_assignee_count: { type: integer }
+                      average_open_tasks_per_assignee: { type: number }
+                      max_open_tasks: { type: integer }
+                      workload_imbalance_ratio: { type: number }
+                  projectHealth:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        projectId: { type: string, format: uuid }
+                        projectName: { type: string }
+                        projectStatus: { type: string }
+                        updatedAt: { type: string, format: date-time }
+                        health:
+                          type: object
+                          properties:
+                            organization_id: { type: string, format: uuid }
+                            project_id: { type: string, format: uuid }
+                            health_score: { type: number }
+                            risk_level: { type: string }
+                            total_tasks: { type: integer }
+                            completed_tasks: { type: integer }
+                            open_tasks: { type: integer }
+                            blocked_tasks: { type: integer }
+                            overdue_tasks: { type: integer }
+                            completion_rate: { type: number }
+                            overdue_rate: { type: number }
+                            blocked_rate: { type: number }
+                            risk_factors:
+                              type: array
+                              items: { type: string }
+              example:
+                source: fastapi-analytics
+                organizationId: 20000000-0000-4000-8000-000000000001
+                deliverySummary:
+                  organization_id: 20000000-0000-4000-8000-000000000001
+                  window_days: 14
+                  total_tasks: 2
+                  completed_tasks: 0
+                  completed_in_window: 0
+                  velocity_per_day: 0
+                  completion_rate: 0
+                  overdue_count: 0
+                  overdue_rate: 0
+                  on_time_delivery_rate: 1
+                  avg_cycle_time_hours: null
+                  status_breakdown: { IN_PROGRESS: 1, TODO: 1 }
+                workload:
+                  organization_id: 20000000-0000-4000-8000-000000000001
+                  total_open_tasks: 2
+                  unassigned_open_tasks: 0
+                  overloaded_assignee_count: 0
+                  average_open_tasks_per_assignee: 2
+                  max_open_tasks: 2
+                  workload_imbalance_ratio: 1
+                projectHealth:
+                  - projectId: 40000000-0000-4000-8000-000000000001
+                    projectName: Alpha Q1 Launch
+                    projectStatus: ACTIVE
+                    updatedAt: '2026-12-06T00:00:00.000Z'
+                    health:
+                      organization_id: 20000000-0000-4000-8000-000000000001
+                      project_id: 40000000-0000-4000-8000-000000000001
+                      health_score: 85
+                      risk_level: LOW
+                      total_tasks: 2
+                      completed_tasks: 0
+                      open_tasks: 2
+                      blocked_tasks: 0
+                      overdue_tasks: 0
+                      completion_rate: 0
+                      overdue_rate: 0
+                      blocked_rate: 0
+                      risk_factors: []
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '502':
+          description: Upstream FastAPI analytics service unavailable or returned non-2xx
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              example:
+                error:
+                  code: ANALYTICS_SERVICE_UNAVAILABLE
+                  message: Analytics service is currently unavailable
+                  requestId: 3281b9b5-4474-4b88-bc37-257bf110c20b

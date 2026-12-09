@@ -1,0 +1,164 @@
+{
+  "generated_at": "2026-12-07T08:14:55.483593Z",
+  "reference_time": "2026-03-10T00:00:00Z",
+  "stats": {
+    "total_rows": 15,
+    "valid_rows": 14,
+    "malformed_rows": 1,
+    "sample_errors": [
+      {
+        "line_number": 11,
+        "error": "Invalid JSON: Expecting ',' delimiter",
+        "raw_preview": "{\"organization_id\": \"org-beta\", \"project_id\": \"proj-web\", \"task_id\": \"task-corrupt\", \"event_type\": \"status_changed\""
+      }
+    ]
+  },
+  "organization_metrics": [
+    {
+      "organization_id": "org-alpha",
+      "assignee_id": null,
+      "tasks_created": 3,
+      "tasks_completed": 1,
+      "completion_rate": 0.3333,
+      "avg_cycle_time_hours": 8.0,
+      "status_transition_counts": {
+        "IN_PROGRESS->DONE": 1,
+        "TODO->BLOCKED": 1,
+        "TODO->IN_PROGRESS": 1,
+        "TODO->IN_REVIEW": 1
+      },
+      "total_events": 7
+    },
+    {
+      "organization_id": "org-beta",
+      "assignee_id": null,
+      "tasks_created": 2,
+      "tasks_completed": 1,
+      "completion_rate": 0.5,
+      "avg_cycle_time_hours": 6.0,
+      "status_transition_counts": {
+        "TODO->DONE": 1,
+        "TODO->IN_PROGRESS": 1
+      },
+      "total_events": 4
+    },
+    {
+      "organization_id": "org-gamma",
+      "assignee_id": null,
+      "tasks_created": 2,
+      "tasks_completed": 1,
+      "completion_rate": 0.5,
+      "avg_cycle_time_hours": 24.0,
+      "status_transition_counts": {
+        "IN_PROGRESS->DONE": 1
+      },
+      "total_events": 3
+    }
+  ],
+  "assignee_metrics": [
+    {
+      "organization_id": "org-alpha",
+      "assignee_id": "user-alice",
+      "tasks_created": 2,
+      "tasks_completed": 1,
+      "completion_rate": 0.5,
+      "avg_cycle_time_hours": 8.0,
+      "status_transition_counts": {
+        "IN_PROGRESS->DONE": 1,
+        "TODO->IN_PROGRESS": 1,
+        "TODO->IN_REVIEW": 1
+      },
+      "total_events": 5
+    },
+    {
+      "organization_id": "org-alpha",
+      "assignee_id": "user-bob",
+      "tasks_created": 1,
+      "tasks_completed": 0,
+      "completion_rate": 0.0,
+      "avg_cycle_time_hours": null,
+      "status_transition_counts": {
+        "TODO->BLOCKED": 1
+      },
+      "total_events": 2
+    },
+    {
+      "organization_id": "org-beta",
+      "assignee_id": "user-carol",
+      "tasks_created": 1,
+      "tasks_completed": 1,
+      "completion_rate": 1.0,
+      "avg_cycle_time_hours": 6.0,
+      "status_transition_counts": {
+        "TODO->DONE": 1
+      },
+      "total_events": 2
+    },
+    {
+      "organization_id": "org-beta",
+      "assignee_id": "user-dave",
+      "tasks_created": 1,
+      "tasks_completed": 0,
+      "completion_rate": 0.0,
+      "avg_cycle_time_hours": null,
+      "status_transition_counts": {
+        "TODO->IN_PROGRESS": 1
+      },
+      "total_events": 2
+    },
+    {
+      "organization_id": "org-gamma",
+      "assignee_id": "user-eve",
+      "tasks_created": 1,
+      "tasks_completed": 1,
+      "completion_rate": 1.0,
+      "avg_cycle_time_hours": 24.0,
+      "status_transition_counts": {
+        "IN_PROGRESS->DONE": 1
+      },
+      "total_events": 2
+    }
+  ],
+  "overdue_items": [
+    {
+      "organization_id": "org-alpha",
+      "project_id": "proj-core",
+      "task_id": "task-102",
+      "assignee_id": "user-bob",
+      "current_status": "BLOCKED",
+      "priority": "URGENT",
+      "due_at": "2026-03-02T10:00:00Z",
+      "overdue_hours": 182.0
+    },
+    {
+      "organization_id": "org-alpha",
+      "project_id": "proj-core",
+      "task_id": "task-103",
+      "assignee_id": "user-alice",
+      "current_status": "IN_REVIEW",
+      "priority": "MEDIUM",
+      "due_at": "2026-03-04T09:00:00Z",
+      "overdue_hours": 135.0
+    },
+    {
+      "organization_id": "org-beta",
+      "project_id": "proj-web",
+      "task_id": "task-202",
+      "assignee_id": "user-dave",
+      "current_status": "IN_PROGRESS",
+      "priority": "HIGH",
+      "due_at": "2026-03-03T08:00:00Z",
+      "overdue_hours": 160.0
+    },
+    {
+      "organization_id": "org-gamma",
+      "project_id": "proj-mobile",
+      "task_id": "task-302",
+      "assignee_id": null,
+      "current_status": "TODO",
+      "priority": "URGENT",
+      "due_at": "2026-03-03T11:00:00Z",
+      "overdue_hours": 157.0
+    }
+  ]
+}
