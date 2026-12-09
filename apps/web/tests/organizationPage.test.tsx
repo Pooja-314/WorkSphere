@@ -110,6 +110,7 @@ function mockAuthState(role: OrganizationRole | null, hasOrg = true) {
     login: vi.fn(),
     register: vi.fn(),
     logout: vi.fn(),
+    createOrganization: vi.fn(),
     switchOrganization: vi.fn(),
     refreshSession: vi.fn(),
   });

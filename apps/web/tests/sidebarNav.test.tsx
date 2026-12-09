@@ -87,5 +87,29 @@ describe('SidebarNav role-aware visibility', () => {
     expect(screen.getByRole('link', { name: /platform admin/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /audit logs/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /webhooks/i })).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-new-org-link')).toHaveAttribute('href', '/organizations/new');
+  });
+
+  it('shows a prominent Create Organization button when the user has zero organizations', () => {
+    render(
+      <SidebarNav
+        user={buildUser()}
+        organizations={[]}
+        activeOrganization={null}
+        activeRole={null}
+        pathname="/dashboard"
+        onSwitchOrganization={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    );
+
+    const switcher = screen.getByLabelText(/organization/i);
+    expect(switcher).toBeDisabled();
+    expect(switcher).toHaveTextContent('No organizations');
+
+    const cta = screen.getByTestId('sidebar-create-org-cta');
+    expect(cta).toBeInTheDocument();
+    expect(cta).toHaveTextContent('Create Organization');
+    expect(cta).toHaveAttribute('href', '/organizations/new');
   });
 });

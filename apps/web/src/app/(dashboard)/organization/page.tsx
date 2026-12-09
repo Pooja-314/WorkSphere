@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Building2, Mail, Plus, Trash2, UserPlus, Users } from 'lucide-react';
 import { z } from 'zod';
@@ -366,7 +367,16 @@ export default function OrganizationPage() {
         </div>
         <EmptyState
           title="No active organization"
-          description="Select an organization from the workspace switcher to view and manage settings."
+          description="Create your first organization or select one from the workspace switcher to view and manage settings."
+          action={
+            <Link
+              href="/organizations/new"
+              className="inline-flex items-center gap-2 rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:ring-offset-2 dark:focus:ring-offset-slate-900"
+            >
+              <Plus className="h-4 w-4" aria-hidden={true} />
+              Create Organization
+            </Link>
+          }
         />
       </div>
     );

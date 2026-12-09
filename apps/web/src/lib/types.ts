@@ -16,7 +16,15 @@ export interface OrganizationSummary {
   name: string;
   slug: string;
   role: OrganizationRole;
+  planTier?: string;
+  joinedAt?: string;
   createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface CreateOrganizationInput {
+  name: string;
+  slug: string;
 }
 
 export type ProjectStatus = 'ACTIVE' | 'ON_HOLD' | 'COMPLETED' | 'ARCHIVED';

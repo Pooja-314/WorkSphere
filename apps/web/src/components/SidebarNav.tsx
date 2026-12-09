@@ -11,6 +11,7 @@ import {
   ListChecks,
   LogOut,
   Moon,
+  Plus,
   Shield,
   ShieldCheck,
   Sun,
@@ -152,6 +153,25 @@ export function SidebarNav({
             ))
           )}
         </select>
+        {organizations.length === 0 ? (
+          <Link
+            href="/organizations/new"
+            data-testid="sidebar-create-org-cta"
+            className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-md bg-brand-600 px-3 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:ring-offset-2 dark:focus:ring-offset-slate-900"
+          >
+            <Plus className="h-4 w-4 shrink-0" aria-hidden={true} />
+            Create Organization
+          </Link>
+        ) : (
+          <Link
+            href="/organizations/new"
+            data-testid="sidebar-new-org-link"
+            className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-brand-600 hover:text-brand-700 focus:outline-none focus:underline dark:text-brand-100 dark:hover:text-white"
+          >
+            <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden={true} />
+            New organization
+          </Link>
+        )}
         {activeRole && (
           <div className="mt-2 flex items-center gap-2">
             <span

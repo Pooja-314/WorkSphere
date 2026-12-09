@@ -2,7 +2,12 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { apiClient } from './apiClient';
-import type { OrganizationRole, OrganizationSummary, SafeUser } from './types';
+import type {
+  CreateOrganizationInput,
+  OrganizationRole,
+  OrganizationSummary,
+  SafeUser,
+} from './types';
 
 export interface AuthContextValue {
   user: SafeUser | null;
@@ -14,6 +19,7 @@ export interface AuthContextValue {
   login: (email: string, password: string) => Promise<void>;
   register: (fullName: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
+  createOrganization: (input: CreateOrganizationInput) => Promise<OrganizationSummary>;
   switchOrganization: (organizationId: string) => Promise<void>;
   refreshSession: () => Promise<void>;
 }
@@ -27,6 +33,10 @@ interface AuthResponse {
 
 interface OrganizationsResponse {
   organizations: OrganizationSummary[];
+}
+
+interface CreateOrganizationResponse {
+  organization: OrganizationSummary;
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -118,6 +128,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const createOrganization = useCallback(
+    async (input: CreateOrganizationInput): Promise<OrganizationSummary> => {
+      const res = await apiClient.post<CreateOrganizationResponse>('/organizations', input);
+      await loadOrganizations(res.organization.id);
+      return res.organization;
+    },
+    [loadOrganizations],
+  );
+
   const switchOrganization = useCallback(async (organizationId: string) => {
     await apiClient.post('/organizations/switch', { organizationId });
     setActiveOrgId(organizationId);
@@ -139,6 +158,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       login,
       register,
       logout,
+      createOrganization,
       switchOrganization,
       refreshSession,
     }),
@@ -150,6 +170,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       login,
       register,
       logout,
+      createOrganization,
       switchOrganization,
       refreshSession,
     ],
