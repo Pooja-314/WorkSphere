@@ -18,19 +18,15 @@ export type ObjectName =
 export function PageObject({ name, className }: { name: ObjectName; className?: string }) {
   return (
     <span aria-hidden="true" data-drift className={`object block shrink-0 ${className ?? ''}`}>
-      {(['light', 'dark'] as const).map((theme) => (
-        // Small, already compressed and different per theme, so next/image has nothing to add
-        <img
-          key={theme}
-          src={`/art/${name}-${theme}.webp`}
-          width={440}
-          height={330}
-          alt=""
-          loading={theme === 'light' ? 'eager' : 'lazy'}
-          draggable={false}
-          className={`h-auto w-full ${theme === 'light' ? 'dark:hidden' : 'hidden dark:block'}`}
-        />
-      ))}
+      {/* Small and already compressed, so next/image has nothing to add */}
+      <img
+        src={`/art/${name}.webp`}
+        width={440}
+        height={330}
+        alt=""
+        draggable={false}
+        className="h-auto w-full"
+      />
     </span>
   );
 }

@@ -5,7 +5,7 @@ import {
   createTray,
   enamel,
   ENAMEL,
-  INK,
+  IVORY,
   matt,
   metal,
   TILE,
@@ -13,6 +13,7 @@ import {
   TRAY,
   TRAY_FLOOR,
 } from './parts';
+import { MARKS, STATUS_TONES, type Tone } from '../status';
 
 export interface BoardTile {
   id: string;
@@ -75,6 +76,7 @@ interface Piece {
   tile: BoardTile;
   group: THREE.Group;
   body: THREE.Mesh<THREE.BufferGeometry, THREE.Material>;
+  face: THREE.Mesh<THREE.BufferGeometry, THREE.Material>;
   pin: THREE.Object3D | null;
   from: THREE.Vector3;
   to: THREE.Vector3;
@@ -97,12 +99,12 @@ export class BoardScene {
   private readonly pieces = new Map<string, Piece>();
   private readonly geometry = tileGeometry();
   private readonly materials = LANES.map((status) => enamel(ENAMEL[status]));
-  private readonly body = matt(TRAY.light);
-  private readonly floor = matt(TRAY_FLOOR.light);
-  private readonly pinHead = enamel(INK);
+  private readonly body = matt(TRAY);
+  private readonly floor = matt(TRAY_FLOOR);
+  private readonly pinHead = enamel(IVORY);
   private readonly pinStem = metal();
-  private readonly line: THREE.MeshBasicMaterial;
-  private readonly lineGeometry = new THREE.PlaneGeometry(0.62, 0.3);
+  private readonly faces = LANES.map((status) => faceMaterial(STATUS_TONES[status]));
+  private readonly faceGeometry = new THREE.PlaneGeometry(0.76, 0.38);
   private readonly pointer = new THREE.Vector2(0, 0);
   private readonly look = new THREE.Vector2(0, 0);
   private readonly raycaster = new THREE.Raycaster();
@@ -152,19 +154,13 @@ export class BoardScene {
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(200, 200),
       options.bench === undefined
-        ? new THREE.ShadowMaterial({ color: 0x1b211f, opacity: 0.34 })
+        ? new THREE.ShadowMaterial({ color: 0x09090c, opacity: 0.42 })
         : new THREE.MeshStandardMaterial({ color: options.bench, roughness: 0.95 }),
     );
     ground.rotation.x = -Math.PI / 2;
     ground.receiveShadow = true;
     this.scene.add(ground);
 
-    this.line = new THREE.MeshBasicMaterial({
-      map: writingTexture(),
-      transparent: true,
-      depthWrite: false,
-      opacity: 0.6,
-    });
     if (options.engraved) this.engrave(options.engraved);
 
     canvas.addEventListener('pointermove', this.onPointerMove);
@@ -200,7 +196,7 @@ export class BoardScene {
       const current = this.pieces.get(tile.id)!;
       current.tile = tile;
       // Recoloured half way through a move, at the top of the arc
-      if (current.t >= 1 || current.t < 0) current.body.material = this.materials[tile.lane]!;
+      if (current.t >= 1 || current.t < 0) this.paint(current);
       this.setPin(current, Boolean(tile.overdue));
     });
     for (const [id, piece] of this.pieces) {
@@ -211,13 +207,6 @@ export class BoardScene {
     }
     this.filled = true;
     this.shadowsStale = true;
-    this.requestDraw();
-  }
-
-  public setTheme(theme: 'light' | 'dark'): void {
-    this.body.color.set(TRAY[theme]);
-    this.floor.color.set(TRAY_FLOOR[theme]);
-    this.pinHead.color.set(theme === 'dark' ? 0xf1f2ee : INK);
     this.requestDraw();
   }
 
@@ -252,6 +241,10 @@ export class BoardScene {
       }
     });
     this.materials.forEach((material) => material.dispose());
+    this.faces.forEach((face) => {
+      face.map?.dispose();
+      face.dispose();
+    });
     this.scene.environment?.dispose();
     this.renderer.dispose();
   }
@@ -265,16 +258,20 @@ export class BoardScene {
     body.castShadow = true;
     body.receiveShadow = true;
     body.userData.id = tile.id;
-    const writing = new THREE.Mesh(this.lineGeometry, this.line);
-    writing.rotation.x = -Math.PI / 2;
-    writing.position.set(-0.06, TILE.height / 2 + 0.002, 0);
-    group.add(body, writing);
+    const face = new THREE.Mesh<THREE.BufferGeometry, THREE.Material>(
+      this.faceGeometry,
+      this.faces[tile.lane]!,
+    );
+    face.rotation.x = -Math.PI / 2;
+    face.position.set(0, TILE.height / 2 + 0.002, 0);
+    group.add(body, face);
     group.position.copy(at);
     this.scene.add(group);
     const piece: Piece = {
       tile,
       group,
       body,
+      face,
       pin: null,
       from: at.clone(),
       to: at.clone(),
@@ -285,6 +282,11 @@ export class BoardScene {
     };
     this.pieces.set(tile.id, piece);
     return piece;
+  }
+
+  private paint(piece: Piece): void {
+    piece.body.material = this.materials[piece.tile.lane]!;
+    piece.face.material = this.faces[piece.tile.lane]!;
   }
 
   private setPin(piece: Piece, overdue: boolean): void {
@@ -446,7 +448,7 @@ export class BoardScene {
       const lift = raised ? 0.26 : 0;
       piece.lift = still ? lift : piece.lift + (lift - piece.lift) * (1 - Math.exp(-dt * 16));
       if (Math.abs(lift - piece.lift) > 0.002) moving = shadowsMoved = true;
-      if (piece.t > 0.5) piece.body.material = this.materials[piece.tile.lane]!;
+      if (piece.t > 0.5) this.paint(piece);
       piece.group.visible = piece.t >= 0;
       piece.group.position.lerpVectors(piece.from, piece.to, t);
       piece.group.position.y += Math.sin(t * Math.PI) * piece.arc + piece.lift;
@@ -498,20 +500,24 @@ export class BoardScene {
   }
 }
 
-/** Two strokes of handwriting-sized lines, so a tile reads as a card with something on it. */
-function writingTexture(): THREE.Texture {
+/** What is engraved in a tile: the status mark, then two lines, so it reads as a card. */
+function faceMaterial(tone: Tone): THREE.MeshBasicMaterial {
   const canvas = document.createElement('canvas');
-  canvas.width = 248;
-  canvas.height = 120;
+  canvas.width = 256;
+  canvas.height = 128;
   const g = canvas.getContext('2d')!;
-  g.fillStyle = '#fff';
+  g.fillStyle = g.strokeStyle = '#0f0f13';
   g.beginPath();
-  g.roundRect(4, 22, 200, 22, 11);
-  g.roundRect(4, 72, 124, 16, 8);
+  g.roundRect(134, 38, 112, 16, 8);
+  g.roundRect(134, 74, 72, 16, 8);
   g.fill();
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.anisotropy = 8;
-  return texture;
+  g.scale(8, 8);
+  g.lineWidth = 2;
+  g.lineCap = g.lineJoin = 'round';
+  g.stroke(new Path2D(MARKS[tone]));
+  const map = new THREE.CanvasTexture(canvas);
+  map.anisotropy = 8;
+  return new THREE.MeshBasicMaterial({ map, transparent: true, depthWrite: false, opacity: 0.8 });
 }
 
 function labelTexture(text: string): THREE.Texture {
@@ -522,9 +528,9 @@ function labelTexture(text: string): THREE.Texture {
   g.font = '600 86px "Archivo Variable", sans-serif';
   g.textAlign = 'center';
   g.textBaseline = 'middle';
-  g.fillStyle = 'rgba(255,255,255,0.9)';
-  g.fillText(text, 512, 69);
-  g.fillStyle = '#4d5350';
+  g.fillStyle = 'rgba(0,0,0,0.7)';
+  g.fillText(text, 512, 62);
+  g.fillStyle = '#e8e3da';
   g.fillText(text, 512, 66);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;

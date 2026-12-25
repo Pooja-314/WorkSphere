@@ -83,7 +83,7 @@ export function LoginForm({ onSubmitCredentials, registerHref = '/register' }: L
       </Button>
       <p className="text-ink-2">
         New to WorkSphere?{' '}
-        <Link href={registerHref} className="font-medium text-accent hover:underline">
+        <Link href={registerHref} className="font-medium text-info hover:underline">
           Create an account
         </Link>
       </p>

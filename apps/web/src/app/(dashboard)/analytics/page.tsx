@@ -7,12 +7,13 @@ import { Dial } from '@/components/Dial';
 import { IsoStack } from '@/components/IsoStack';
 import { PersonToken } from '@/components/PersonToken';
 import { EmptyState, ErrorState, LoadingState, StatusBadge } from '@/components/StateViews';
-import { cx, DataTable, PageHeader, Panel, StatusRail, Td, Th } from '@/components/ui';
+import { DataTable, PageHeader, Panel, StatusRail, Td, Th, Tile } from '@/components/ui';
 import { apiClient } from '@/lib/apiClient';
 import { useAuth } from '@/lib/authContext';
 import { errorMessage } from '@/lib/format';
 import { projectParts } from '@/lib/projectParts';
 import { useMembers } from '@/lib/queries';
+import type { Tone } from '@/lib/status';
 
 export interface DeliverySummaryDto {
   organization_id: string;
@@ -123,10 +124,7 @@ function Skyline({ projects }: { projects: ProjectHealthEntryDto[] }) {
       <ul className="mb-1 flex flex-wrap gap-x-5 gap-y-1 text-xs text-ink-2" aria-hidden="true">
         {projectParts(shown[0]!.health).map((part) => (
           <li key={part.label} className="flex items-center gap-1.5">
-            <span
-              className="tile h-2.5 w-3 rounded-[2px]"
-              style={{ '--enamel': `var(${part.color})` } as React.CSSProperties}
-            />
+            <Tile tone={part.tone} className="h-4 w-5 rounded-[3px]" />
             {part.label}
           </li>
         ))}
@@ -165,10 +163,10 @@ function Skyline({ projects }: { projects: ProjectHealthEntryDto[] }) {
   );
 }
 
-const SCORE_COLORS: Record<string, string> = {
-  HEALTHY: '--done',
-  AT_RISK: '--review',
-  CRITICAL: '--blocked',
+const SCORE_TONES: Record<string, Tone> = {
+  HEALTHY: 'done',
+  AT_RISK: 'review',
+  CRITICAL: 'blocked',
 };
 
 /** Above this a row of tiles stops being countable, and a bar says it better. */
@@ -178,8 +176,10 @@ function Load({ person, busiest }: { person: Assignee; busiest: number }) {
   if (busiest > TILE_LIMIT) {
     return (
       <span aria-hidden="true" className="well block h-4 p-0.5 pb-1">
-        <span
-          className="tile grow-x block h-full rounded-sm [--enamel:var(--todo)]"
+        <Tile
+          tone="todo"
+          marked={false}
+          className="grow-x h-full rounded-sm"
           style={{ width: `${(person.open_tasks / busiest) * 100}%` }}
         />
       </span>
@@ -188,12 +188,10 @@ function Load({ person, busiest }: { person: Assignee; busiest: number }) {
   return (
     <span aria-hidden="true" className="well flex min-h-8 flex-wrap gap-x-1 gap-y-1.5 p-1.5 pb-2">
       {Array.from({ length: person.open_tasks }, (_, i) => (
-        <span
+        <Tile
           key={i}
-          className={cx(
-            'tile drop-in h-4 w-6 rounded-[3px]',
-            i < person.blocked_tasks ? '[--enamel:var(--blocked)]' : '[--enamel:var(--todo)]',
-          )}
+          tone={i < person.blocked_tasks ? 'blocked' : 'todo'}
+          className="drop-in h-5 w-7 rounded-[4px]"
           style={{ animationDelay: `${i * 30}ms` }}
         />
       ))}
@@ -277,7 +275,7 @@ export default function AnalyticsPage() {
           />
           <Dial
             label="Finished on time"
-            color="--progress"
+            tone="progress"
             value={delivery.on_time_delivery_rate}
             note={
               delivery.on_time_delivery_rate === null
@@ -367,7 +365,7 @@ export default function AnalyticsPage() {
                             className="grow-x block h-full rounded-[2px]"
                             style={{
                               width: `${health.health_score}%`,
-                              background: `rgb(var(${SCORE_COLORS[health.risk_level.toUpperCase()] ?? '--todo'}))`,
+                              background: `rgb(var(--${SCORE_TONES[health.risk_level.toUpperCase()] ?? 'todo'}))`,
                             }}
                           />
                         </span>
@@ -393,7 +391,7 @@ export default function AnalyticsPage() {
 
       <Panel
         title="Open tasks by person"
-        description="One tile is one open task. Red tiles are blocked."
+        description="One tile is one open task. Tiles with a cross are blocked."
         flush
       >
         {people.length === 0 ? (

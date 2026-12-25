@@ -11,7 +11,7 @@ import {
   createTray,
   enamel,
   ENAMEL,
-  INK,
+  IVORY,
   KEY_LIGHT,
   matt,
   metal,
@@ -19,9 +19,9 @@ import {
   TRAY,
   TRAY_FLOOR,
 } from '../src/lib/board/parts';
+import { BENCH } from '../src/lib/board/bench';
 import { BoardScene } from '../src/lib/board/scene';
 
-type Theme = 'light' | 'dark';
 interface Kit {
   tray: THREE.Material;
   floor: THREE.Material;
@@ -330,11 +330,11 @@ const OBJECTS: Record<string, (kit: Kit) => THREE.Object3D> = {
     ),
 };
 
-function kitFor(theme: Theme): Kit {
+function createKit(): Kit {
   return {
-    tray: matt(TRAY[theme]),
-    floor: matt(TRAY_FLOOR[theme]),
-    ink: enamel(theme === 'dark' ? 0xe9ebe6 : INK),
+    tray: matt(TRAY),
+    floor: matt(TRAY_FLOOR),
+    ink: enamel(IVORY),
     steel: metal(),
     color: Object.fromEntries(
       Object.entries(ENAMEL).map(([name, value]) => [name, enamel(value)]),
@@ -343,13 +343,7 @@ function kitFor(theme: Theme): Kit {
 }
 
 /** Averages many slightly different lights into one large soft one, which casts true soft shadows. */
-export function renderObject(
-  name: string,
-  theme: Theme,
-  width: number,
-  height: number,
-  samples: number,
-): string {
+export function renderObject(name: string, width: number, height: number, samples: number): string {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -358,7 +352,7 @@ export function renderObject(
   const scene = new THREE.Scene();
   const key = addLight(scene, renderer, 3.2);
   key.shadow.radius = 1.5;
-  const object = OBJECTS[name]!(kitFor(theme));
+  const object = OBJECTS[name]!(createKit());
   object.traverse((child) => {
     child.castShadow = child.receiveShadow = true;
   });
@@ -366,8 +360,8 @@ export function renderObject(
   const ground = new THREE.Mesh(
     new THREE.PlaneGeometry(40, 40),
     new THREE.ShadowMaterial({
-      color: theme === 'dark' ? 0x000000 : 0x1b211f,
-      opacity: theme === 'dark' ? 0.55 : 0.4,
+      color: 0x09090c,
+      opacity: 0.45,
     }),
   );
   ground.rotation.x = -Math.PI / 2;
@@ -464,7 +458,7 @@ export async function renderBoard(width: number, height: number): Promise<string
   canvas.style.cssText = `position:fixed;inset:0;width:${width}px;height:${height}px`;
   document.body.append(canvas);
   const board = new BoardScene(canvas, {
-    bench: 0x17454d,
+    bench: BENCH,
     view: { azimuth: -0.3, elevation: 0.8, margin: 1.12 },
     reducedMotion: true,
   });

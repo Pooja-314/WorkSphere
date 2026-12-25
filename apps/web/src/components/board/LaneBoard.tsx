@@ -5,9 +5,10 @@ import { DueDate } from '@/components/TaskRow';
 import { LANE_ORDER } from '@/components/board/TaskBoard';
 import { PersonToken } from '@/components/PersonToken';
 import { StatusBadge } from '@/components/StateViews';
-import { cx, STATUS_COLORS } from '@/components/ui';
+import { cx, Tile } from '@/components/ui';
 import { humanize } from '@/lib/format';
 import { motionAllowed } from '@/lib/motion';
+import { STATUS_TONES } from '@/lib/status';
 import type { TaskDto, TaskStatus } from '@/lib/types';
 
 interface Drag {
@@ -155,10 +156,7 @@ export function LaneBoard({
               )}
             >
               <h2 className="flex items-center gap-2 px-1.5 pb-2 pt-1 text-sm font-semibold">
-                <span
-                  aria-hidden="true"
-                  className={cx('tile h-3 w-4 rounded-[3px]', STATUS_COLORS[status])}
-                />
+                <Tile tone={STATUS_TONES[status]} className="h-5 w-6 rounded-[4px]" />
                 {humanize(status)}
                 <span className="ml-auto font-medium text-ink-2">{cards.length}</span>
               </h2>

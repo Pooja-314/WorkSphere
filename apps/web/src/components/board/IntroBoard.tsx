@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useBoardScene } from '@/components/board/useBoardScene';
 import { cx } from '@/components/ui';
+import { BENCH } from '@/lib/board/bench';
 import { motionAllowed } from '@/lib/motion';
 
 const NAMES = ['To do', 'In progress', 'Blocked', 'In review', 'Done'];
@@ -33,7 +34,7 @@ export function IntroBoard({ step }: { step: number }) {
   const scene = useBoardScene(
     canvas,
     {
-      bench: 0x17454d,
+      bench: BENCH,
       engraved: NAMES,
       neighbour: true,
       view: { azimuth: -0.5, elevation: 0.68, margin: 1.16, shiftX: -0.015, shiftY: -0.13 },

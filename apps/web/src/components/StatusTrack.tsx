@@ -1,7 +1,8 @@
 import React from 'react';
 import { LANE_ORDER } from '@/components/board/TaskBoard';
-import { cx, STATUS_COLORS } from '@/components/ui';
+import { cx, Tile } from '@/components/ui';
 import { humanize } from '@/lib/format';
+import { STATUS_TONES } from '@/lib/status';
 import type { TaskStatus } from '@/lib/types';
 
 /** The board's five lanes with this task's tile in one of them. It slides when the status changes. */
@@ -13,14 +14,12 @@ export function StatusTrack({ status }: { status: TaskStatus }) {
         {LANE_ORDER.map((name, i) => (
           <span
             key={name}
-            className={cx(i > 0 && 'shadow-[inset_1px_0_0_rgb(var(--shade)/0.14)]')}
+            className={cx(i > 0 && 'shadow-[inset_1px_0_0_rgb(var(--line-strong)/0.4)]')}
           />
         ))}
-        <span
-          className={cx(
-            'tile absolute inset-y-1.5 left-1.5 mb-0.5 rounded-[4px] transition-[transform,background-color] duration-500',
-            STATUS_COLORS[status],
-          )}
+        <Tile
+          tone={STATUS_TONES[status]}
+          className="absolute inset-y-1.5 left-1.5 mb-0.5 rounded-[4px] transition-[transform,background-color] duration-500"
           style={{
             width: 'calc(20% - 12px)',
             transform: `translateX(calc(${lane} * (100% + 12px)))`,

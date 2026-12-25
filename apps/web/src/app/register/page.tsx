@@ -95,7 +95,7 @@ function RegisterContent() {
         Already have an account?{' '}
         <Link
           href={next === '/dashboard' ? '/login' : `/login?next=${encodeURIComponent(next)}`}
-          className="font-medium text-accent hover:underline"
+          className="font-medium text-info hover:underline"
         >
           Sign in
         </Link>

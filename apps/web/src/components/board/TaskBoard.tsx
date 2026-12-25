@@ -1,12 +1,12 @@
 'use client';
 
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useTheme } from '@/components/AppProviders';
 import { useBoardScene } from '@/components/board/useBoardScene';
-import { cx, STATUS_COLORS } from '@/components/ui';
+import { cx, Tile } from '@/components/ui';
 import { describeDue, humanize } from '@/lib/format';
+import { STATUS_TONES } from '@/lib/status';
 import type { TaskDto, TaskStatus } from '@/lib/types';
 
 /** Left to right, the way work travels. */
@@ -33,7 +33,6 @@ export function TaskBoard({
   projectName: (id: string) => string | undefined;
 }) {
   const router = useRouter();
-  const { theme } = useTheme();
   const canvas = useRef<HTMLCanvasElement>(null);
   const captions = useRef<Array<HTMLLIElement | null>>([]);
   const [hovered, setHovered] = useState<{ id: string; x: number; y: number } | null>(null);
@@ -74,7 +73,6 @@ export function TaskBoard({
     scene.setTiles(tiles);
     setDrawn(true);
   }, [scene, tiles]);
-  useEffect(() => scene?.setTheme(theme), [scene, theme]);
 
   const task = hovered && tasks.find((t) => t.id === hovered.id);
   const shown = (status: TaskStatus) => tasks.filter((t) => t.status === status).length;
@@ -99,8 +97,8 @@ export function TaskBoard({
           aria-label="Tasks by status"
           className={cx(
             drawn
-              ? 'pointer-events-none absolute inset-0'
-              : 'flex h-full flex-col justify-center gap-2',
+              ? 'midnight pointer-events-none absolute inset-0'
+              : 'midnight flex h-full flex-col justify-center gap-2 rounded-lg bg-surface p-4 shadow-plate',
           )}
         >
           {LANE_ORDER.map((status, lane) => (
@@ -121,7 +119,7 @@ export function TaskBoard({
                 className={cx(
                   'group rounded',
                   drawn
-                    ? 'pointer-events-auto flex items-baseline gap-2 px-2 py-1 text-[#2b3130] dark:text-ink'
+                    ? 'pointer-events-auto flex items-baseline gap-2 px-2 py-1'
                     : 'grid grid-cols-[6.5rem_2rem_minmax(0,1fr)] items-center gap-2 py-0.5',
                 )}
               >
@@ -138,18 +136,16 @@ export function TaskBoard({
                       .filter((t) => t.status === status)
                       .slice(0, 40)
                       .map((t, i) => (
-                        <span
+                        <Tile
                           key={t.id}
+                          tone={STATUS_TONES[status]}
                           style={{ animationDelay: `${i * 25}ms` }}
-                          className={cx(
-                            'tile drop-in relative h-3.5 w-5 rounded-[3px]',
-                            STATUS_COLORS[status],
-                          )}
+                          className="drop-in relative h-4 w-6 rounded-[3px]"
                         >
                           {isOverdue(t) && (
                             <span className="absolute -right-0.5 -top-1 h-2 w-2 rounded-full bg-ink ring-1 ring-surface" />
                           )}
-                        </span>
+                        </Tile>
                       ))}
                   </span>
                 )}

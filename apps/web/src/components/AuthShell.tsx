@@ -23,7 +23,7 @@ export function AuthShell({
 }) {
   const [step, setStep] = useState(0);
   return (
-    <div className="flex min-h-screen flex-col bg-[#17454d] lg:grid lg:grid-cols-[minmax(27rem,5fr)_minmax(0,8fr)]">
+    <div className="flex min-h-screen flex-col bg-midnight lg:grid lg:grid-cols-[minmax(27rem,5fr)_minmax(0,8fr)]">
       <main
         id="main-content"
         onInput={(e) => setStep(progressOf(e.currentTarget))}
@@ -40,12 +40,12 @@ export function AuthShell({
       </main>
       <aside
         aria-label="About WorkSphere"
-        className="relative overflow-hidden text-[#f4f6f2] max-lg:order-1"
+        className="midnight relative overflow-hidden bg-canvas max-lg:order-1"
       >
         <IntroBoard step={step} />
         <div className="pointer-events-none relative px-6 pt-6 sm:px-14 lg:pt-14">
           <div className="mb-5 lg:hidden">
-            <Logo inverse />
+            <Logo />
           </div>
           <p
             style={{ fontStretch: '116%' }}
@@ -53,7 +53,7 @@ export function AuthShell({
           >
             See where all the work stands.
           </p>
-          <p className="mt-3 max-w-[46ch] text-[#cfdedd] lg:mt-5 lg:text-base">
+          <p className="mt-3 max-w-[46ch] text-ink-2 lg:mt-5 lg:text-base">
             Every project, task and deadline in one place, kept separate for each organization you
             work with.
           </p>
@@ -65,7 +65,7 @@ export function AuthShell({
           alt=""
           className="h-40 w-full object-cover object-[60%_50%] sm:h-56 lg:hidden"
         />
-        <p className="pointer-events-none absolute bottom-10 left-14 text-[#cfdedd] max-lg:hidden">
+        <p className="pointer-events-none absolute bottom-10 left-14 text-ink-2 max-lg:hidden">
           Each tile is a task. Click one to move it on.
         </p>
       </aside>

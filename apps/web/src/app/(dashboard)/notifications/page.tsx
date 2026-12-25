@@ -112,7 +112,12 @@ export default function NotificationsPage() {
                   {newDay && (
                     <p className="bg-sunken px-4 py-1.5 text-xs font-medium text-ink-2">{day}</p>
                   )}
-                  <div className="flex items-start gap-3.5 py-3 pl-4 pr-2">
+                  <div
+                    className={cx(
+                      'flex items-start gap-3.5 py-3 pl-4 pr-2',
+                      !n.readAt && 'bg-accent-soft/45',
+                    )}
+                  >
                     <span
                       aria-hidden="true"
                       className={cx(
@@ -134,7 +139,7 @@ export default function NotificationsPage() {
                           <Link
                             href={`/tasks?task=${taskId}`}
                             onClick={() => !n.readAt && markRead.mutate(n.id)}
-                            className="rounded-sm py-1 font-medium text-accent hover:underline"
+                            className="rounded-sm py-1 font-medium text-info hover:underline"
                           >
                             Open task
                           </Link>
@@ -144,7 +149,7 @@ export default function NotificationsPage() {
                             type="button"
                             disabled={markRead.isPending}
                             onClick={() => markRead.mutate(n.id)}
-                            className="rounded-sm py-1 font-medium text-accent hover:underline"
+                            className="rounded-sm py-1 font-medium text-info hover:underline"
                           >
                             Mark read
                           </button>

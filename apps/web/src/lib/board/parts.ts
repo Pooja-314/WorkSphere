@@ -4,30 +4,31 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 
 /** The materials every WorkSphere object is made of. The board and the page objects share them. */
 export const ENAMEL = {
-  TODO: 0x7b8581,
-  IN_PROGRESS: 0x2f62c9,
-  BLOCKED: 0xc8402f,
-  IN_REVIEW: 0xe0a021,
-  DONE: 0x2a8a56,
+  TODO: 0x7d7e8b,
+  IN_PROGRESS: 0x466fe5,
+  BLOCKED: 0xc0444c,
+  IN_REVIEW: 0xf2ca81,
+  DONE: 0x59c09a,
 } as const;
 
-export const TRAY = { light: 0xdfe1dc, dark: 0x474d51 };
-export const TRAY_FLOOR = { light: 0xb4b8b1, dark: 0x25292c };
-export const INK = 0x23282a;
+/** The board is midnight in both themes, so the statuses look the same wherever it stands. */
+export const TRAY = 0x3d3d4a;
+export const TRAY_FLOOR = 0x141419;
+export const IVORY = 0xf4f0e8;
 
 /** Fired enamel: solid colour under a thin clear coat. */
 export function enamel(color: number): THREE.MeshPhysicalMaterial {
   return new THREE.MeshPhysicalMaterial({
     color,
-    roughness: 0.42,
-    clearcoat: 0.7,
-    clearcoatRoughness: 0.22,
+    roughness: 0.6,
+    clearcoat: 0.35,
+    clearcoatRoughness: 0.5,
   });
 }
 
 /** The tray: matt, slightly grained, never shiny. */
 export function matt(color: number): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ color, roughness: 0.82 });
+  return new THREE.MeshStandardMaterial({ color, roughness: 0.68 });
 }
 
 export function metal(color = 0xc9ccc8): THREE.MeshStandardMaterial {
@@ -102,8 +103,14 @@ export function createTray(
   slab.translate(0, bevel, 0);
   const group = new THREE.Group();
   const top = new THREE.Mesh(slab, body);
-  const base = new THREE.Mesh(new THREE.BoxGeometry(width - 0.5, 0.06, depth - 0.5), floor);
-  base.position.y = 0.04;
+  // Reaches almost to the edge and down to the ground, so no light shows under a dark tray
+  const plate = new THREE.Shape();
+  roundedRect(plate, -width / 2 + 0.03, -depth / 2 + 0.03, width - 0.06, depth - 0.06, 0.3);
+  const base = new THREE.Mesh(
+    new THREE.ExtrudeGeometry(plate, { depth: 0.07, bevelEnabled: false, curveSegments: 10 }),
+    floor,
+  );
+  base.rotation.x = -Math.PI / 2;
   for (const mesh of [top, base]) {
     mesh.castShadow = true;
     mesh.receiveShadow = true;
@@ -127,19 +134,22 @@ export function addLight(
   pmrem.dispose();
   scene.environmentIntensity = 0.42;
 
-  const key = new THREE.DirectionalLight(0xffffff, 2.3);
+  const key = new THREE.DirectionalLight(0xfff4e6, 1.9);
   key.position.copy(KEY_LIGHT).multiplyScalar(radius * 2);
   key.castShadow = true;
   key.shadow.mapSize.set(2048, 2048);
   key.shadow.radius = 4;
   key.shadow.bias = -0.0004;
-  key.shadow.normalBias = 0.02;
+  key.shadow.normalBias = 0.012;
   const camera = key.shadow.camera;
   camera.left = camera.bottom = -radius;
   camera.right = camera.top = radius;
   camera.near = 0.1;
   camera.far = radius * 4;
-  scene.add(key, key.target);
+  // A faint lavender edge from behind, so graphite stands off a near-black page
+  const edge = new THREE.DirectionalLight(0xb9addf, 0.9);
+  edge.position.set(0.8, 0.45, -1);
+  scene.add(key, key.target, edge);
   return key;
 }
 

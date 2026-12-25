@@ -133,7 +133,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-10 flex h-12 items-center gap-2 bg-canvas px-2 shadow-[0_1px_0_rgb(var(--shade)/0.12)] lg:hidden">
+        <header className="midnight sticky top-0 z-10 flex h-12 items-center gap-2 bg-canvas px-2 shadow-[0_1px_0_rgb(var(--shade)/0.12)] lg:hidden">
           <IconButton label="Open navigation menu" onClick={() => setMenuOpen(true)}>
             <Menu className="h-5 w-5" aria-hidden={true} />
           </IconButton>

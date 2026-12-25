@@ -30,6 +30,7 @@ import {
   SearchInput,
   Select,
   Textarea,
+  Tile,
 } from '@/components/ui';
 import { apiClient } from '@/lib/apiClient';
 import { useAuth } from '@/lib/authContext';
@@ -562,14 +563,10 @@ export default function ProjectsPage() {
                         {projectParts(healthOf(selected.id)!).map((part) => (
                           <div key={part.label}>
                             <dt className="flex items-center gap-1.5 text-xs text-ink-2">
-                              <span
-                                aria-hidden="true"
-                                className="tile h-2.5 w-3 rounded-[2px]"
-                                style={{ '--enamel': `var(${part.color})` } as React.CSSProperties}
-                              />
+                              <Tile tone={part.tone} className="h-4 w-5 rounded-[3px]" />
                               {part.label}
                             </dt>
-                            <dd className="text-xl font-semibold">{part.count}</dd>
+                            <dd className="mt-1 text-xl font-semibold">{part.count}</dd>
                           </div>
                         ))}
                       </dl>

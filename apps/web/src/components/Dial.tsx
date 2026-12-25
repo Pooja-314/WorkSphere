@@ -1,4 +1,5 @@
 import React from 'react';
+import type { Tone } from '@/lib/status';
 
 /** Three quarters of a circle, open at the bottom. Angles in degrees, clockwise from the top. */
 const START = -135;
@@ -16,13 +17,13 @@ export function Dial({
   value,
   label,
   note,
-  color = '--done',
+  tone = 'done',
   testId,
 }: {
   value: number | null;
   label: string;
   note: string;
-  color?: string;
+  tone?: Tone;
   testId?: string;
 }) {
   const share = Math.min(Math.max(value ?? 0, 0), 1);
@@ -52,7 +53,7 @@ export function Dial({
                 d={arc(62)}
                 transform="translate(0.8 2)"
                 fill="none"
-                stroke={`color-mix(in srgb, rgb(var(${color})) 62%, black)`}
+                stroke={`color-mix(in srgb, rgb(var(--${tone})) 62%, black)`}
                 strokeWidth="11"
                 strokeLinecap="round"
                 pathLength={100}
@@ -60,7 +61,7 @@ export function Dial({
               <path
                 d={arc(62)}
                 fill="none"
-                stroke={`rgb(var(${color}))`}
+                stroke={`rgb(var(--${tone}))`}
                 strokeWidth="11"
                 strokeLinecap="round"
                 pathLength={100}
@@ -68,7 +69,7 @@ export function Dial({
               <path
                 d={arc(65)}
                 fill="none"
-                stroke="rgb(255 255 255 / 0.35)"
+                stroke="rgb(255 255 255 / 0.24)"
                 strokeWidth="1.4"
                 strokeLinecap="round"
                 pathLength={100}

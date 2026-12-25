@@ -1,7 +1,8 @@
 import React from 'react';
 import Link from 'next/link';
-import { cx, STATUS_COLORS } from '@/components/ui';
+import { cx, Tile } from '@/components/ui';
 import { describeDue, formatDate, humanize } from '@/lib/format';
+import { STATUS_TONES } from '@/lib/status';
 import type { TaskDto } from '@/lib/types';
 
 const DUE_TONES = {
@@ -42,13 +43,10 @@ export function TaskRow({
         href={`/tasks?task=${task.id}`}
         className="group flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-sunken"
       >
-        <span
-          aria-hidden="true"
+        <Tile
+          tone={STATUS_TONES[task.status]}
           data-tip={humanize(task.status)}
-          className={cx(
-            'tile h-5 w-7 shrink-0 rounded-[4px] transition-transform duration-200 group-hover:-translate-y-0.5',
-            STATUS_COLORS[task.status],
-          )}
+          className="h-5 w-7 shrink-0 rounded-[4px] transition-transform duration-200 group-hover:-translate-y-0.5"
         />
         <span className="min-w-0 flex-1">
           <span className="block truncate font-medium">{task.title}</span>

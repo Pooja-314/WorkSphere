@@ -33,14 +33,9 @@ if (!names.length || names.includes('board')) {
 for (const name of names.length
   ? names.filter((name) => name !== 'board')
   : await page.evaluate(() => window.NAMES)) {
-  for (const theme of ['light', 'dark']) {
-    const url = await page.evaluate(
-      ([n, t]) => window.renderObject(n, t, 440, 330, 64),
-      [name, theme],
-    );
-    const file = Buffer.from(url.split(',')[1], 'base64');
-    writeFileSync(join(out, `${name}-${theme}.webp`), file);
-    process.stdout.write(`${name} ${theme} ${(file.length / 1024).toFixed(1)} KB\n`);
-  }
+  const url = await page.evaluate((n) => window.renderObject(n, 440, 330, 64), name);
+  const file = Buffer.from(url.split(',')[1], 'base64');
+  writeFileSync(join(out, `${name}.webp`), file);
+  process.stdout.write(`${name} ${(file.length / 1024).toFixed(1)} KB\n`);
 }
 await browser.close();

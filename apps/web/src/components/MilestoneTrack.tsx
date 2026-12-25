@@ -1,12 +1,13 @@
 import React from 'react';
-import { cx } from '@/components/ui';
+import { Tile } from '@/components/ui';
 import { formatDate, humanize } from '@/lib/format';
+import type { Tone } from '@/lib/status';
 import type { MilestoneDto } from '@/lib/types';
 
-const COLORS: Record<MilestoneDto['status'], string> = {
-  OPEN: 'var(--progress)',
-  COMPLETED: 'var(--done)',
-  ARCHIVED: 'var(--todo)',
+const TONES: Record<MilestoneDto['status'], Tone> = {
+  OPEN: 'progress',
+  COMPLETED: 'done',
+  ARCHIVED: 'todo',
 };
 
 /** Dated milestones on a rail, spaced by their real dates, with today marked. */
@@ -39,19 +40,12 @@ export function MilestoneTrack({ milestones }: { milestones: MilestoneDto[] }) {
           style={{ left: `${at(now)}%` }}
         />
         {dated.map((m, i) => (
-          <span
+          <Tile
             key={m.id}
+            tone={TONES[m.status]}
             data-tip={`${m.title}\n${formatDate(m.dueDate)}, ${humanize(m.status).toLowerCase()}`}
-            className={cx(
-              'tile drop-in absolute top-1/2 -ml-2.5 -mt-2.5 h-5 w-5 rounded-[5px] transition-transform duration-200 hover:-translate-y-1',
-            )}
-            style={
-              {
-                left: `${at(m.time)}%`,
-                '--enamel': COLORS[m.status],
-                animationDelay: `${150 + i * 70}ms`,
-              } as React.CSSProperties
-            }
+            className="drop-in absolute top-1/2 -ml-2.5 -mt-2.5 h-5 w-5 rounded-[5px] transition-transform duration-200 hover:-translate-y-1"
+            style={{ left: `${at(m.time)}%`, animationDelay: `${150 + i * 70}ms` }}
           />
         ))}
       </div>

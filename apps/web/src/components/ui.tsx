@@ -6,6 +6,7 @@ import type { TaskStatus } from '@/lib/types';
 import { PageObject, type ObjectName } from '@/components/PageObject';
 import { humanize } from '@/lib/format';
 import { motionAllowed } from '@/lib/motion';
+import { MARKS, STATUS_TONES, type Tone } from '@/lib/status';
 import { dismissToast, useToasts } from '@/lib/toast';
 
 export function cx(...parts: Array<string | false | null | undefined>): string {
@@ -19,7 +20,7 @@ export function cx(...parts: Array<string | false | null | undefined>): string {
 type ButtonVariant = 'primary' | 'secondary' | 'quiet' | 'danger';
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
-  primary: 'key key-ink',
+  primary: 'key key-main',
   secondary: 'key text-ink',
   quiet: 'text-ink-2 transition-colors hover:bg-sunken hover:text-ink',
   danger: 'key key-bad',
@@ -94,7 +95,7 @@ export function IconButton({
 // ---------------------------------------------------------------------------
 
 const CONTROL =
-  'well text-sm text-ink transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-surface disabled:cursor-not-allowed disabled:opacity-60 aria-[invalid=true]:shadow-[inset_0_0_0_2px_rgb(var(--bad))]';
+  'well field text-sm text-ink transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-surface disabled:cursor-not-allowed disabled:opacity-60 aria-[invalid=true]:shadow-[inset_0_0_0_2px_rgb(var(--bad))]';
 
 export const Input = React.forwardRef<HTMLInputElement, React.ComponentPropsWithoutRef<'input'>>(
   function Input({ className, ...rest }, ref) {
@@ -364,15 +365,37 @@ export function Pagination({
 // Status rail: WorkSphere's one signature, always drawn from real task counts
 // ---------------------------------------------------------------------------
 
-export const STATUS_COLORS: Record<TaskStatus, string> = {
-  DONE: '[--enamel:var(--done)]',
-  IN_REVIEW: '[--enamel:var(--review)]',
-  IN_PROGRESS: '[--enamel:var(--progress)]',
-  BLOCKED: '[--enamel:var(--blocked)]',
-  TODO: '[--enamel:var(--todo)]',
-};
+/** An enamel tile: a status as a colour and a mark. Always put the word near it too. */
+export function Tile({
+  tone,
+  marked = true,
+  className,
+  style,
+  children,
+  ...rest
+}: Omit<React.HTMLAttributes<HTMLSpanElement>, 'color'> & {
+  tone: Tone;
+  /** Leave the mark off only where the tile is too small to show it. */
+  marked?: boolean;
+}) {
+  return (
+    <span
+      aria-hidden="true"
+      {...rest}
+      className={cx('tile inline-flex items-center justify-center', className)}
+      style={{ '--enamel': `var(--${tone})`, ...style } as React.CSSProperties}
+    >
+      {marked && (
+        <svg viewBox="0 0 16 16" className="mark">
+          <path d={MARKS[tone]} />
+        </svg>
+      )}
+      {children}
+    </span>
+  );
+}
 
-const RAIL_ORDER = Object.keys(STATUS_COLORS) as TaskStatus[];
+const RAIL_ORDER = Object.keys(STATUS_TONES) as TaskStatus[];
 
 export function StatusRail({
   counts,
@@ -402,10 +425,12 @@ export function StatusRail({
         {parts.map(
           ({ status, count }, i) =>
             count > 0 && (
-              <span
+              <Tile
                 key={status}
+                tone={STATUS_TONES[status]}
+                marked={legend}
                 data-tip={`${humanize(status)}: ${count} of ${total} (${Math.round((count / total) * 100)}%)`}
-                className={cx('tile grow-x rounded-sm', STATUS_COLORS[status])}
+                className="grow-x min-w-0 overflow-hidden rounded-sm"
                 style={{ flexGrow: count, animationDelay: `${i * 60}ms` }}
               />
             ),
@@ -415,10 +440,7 @@ export function StatusRail({
         <ul className="mt-3 flex flex-wrap gap-x-6 gap-y-2">
           {parts.map(({ status, count }) => (
             <li key={status} className="flex items-center gap-2 text-ink-2">
-              <span
-                aria-hidden="true"
-                className={cx('tile h-2.5 w-3 rounded-[2px]', STATUS_COLORS[status])}
-              />
+              <Tile tone={STATUS_TONES[status]} className="h-4 w-5 rounded-[3px]" />
               {humanize(status)}
               <span className="font-semibold text-ink">{count}</span>
             </li>
@@ -606,7 +628,13 @@ export function Toaster() {
             message.kind === 'error' ? 'border-bad text-bad' : 'border-line text-ink',
           )}
         >
-          <p className="py-1.5">{message.text}</p>
+          <span className="flex min-w-0 items-start gap-3">
+            <Tile
+              tone={message.kind === 'error' ? 'blocked' : 'done'}
+              className="mt-1.5 h-5 w-6 shrink-0 rounded-[4px]"
+            />
+            <p className="min-w-0 py-1.5">{message.text}</p>
+          </span>
           <IconButton label="Dismiss message" onClick={() => dismissToast(message.id)}>
             <X className="h-4 w-4" aria-hidden={true} />
           </IconButton>

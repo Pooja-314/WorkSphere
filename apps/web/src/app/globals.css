@@ -10,37 +10,44 @@
  *   bench  the page itself
  *   plate  laid on the bench    panels
  *   key    stands on a plate    anything you press, and it travels when you do
- * Colour belongs to the enamel tiles, and a tile's colour always means a task status.
+ * Near-black and graphite carry the page. Lavender marks what you act on, cobalt what you can follow
+ * or read. The other colours belong to the enamel tiles, where each means one task status and always
+ * comes with that status's mark. Every value here is measured in tests/palette.test.ts.
  */
 @layer base {
   :root {
     color-scheme: light;
-    --canvas: 231 232 228;
-    --surface: 252 252 250;
-    --sunken: 240 241 237;
-    --line: 216 218 211;
-    --line-strong: 126 131 126;
-    --ink: 30 35 36;
-    --ink-2: 70 77 76;
-    --ink-3: 91 97 95;
-    --accent: 14 90 102;
-    --accent-soft: 218 234 235;
-    --ok: 24 99 58;
-    --ok-soft: 218 236 224;
-    --info: 33 82 152;
-    --info-soft: 221 231 246;
-    --warn: 125 75 2;
-    --warn-soft: 249 234 203;
-    --bad: 163 40 33;
-    --bad-soft: 250 226 222;
+    --canvas: 229 227 233;
+    --surface: 251 250 248;
+    --sunken: 239 237 241;
+    --line: 214 211 220;
+    --line-strong: 124 121 134;
+    --ink: 27 26 33;
+    --ink-2: 71 68 79;
+    --ink-3: 94 91 103;
 
-    --todo: 139 147 143;
-    --progress: 47 98 201;
-    --blocked: 200 64 47;
-    --review: 224 160 33;
-    --done: 42 138 86;
+    --accent: 91 75 150;
+    --accent-soft: 230 224 245;
+    --on-accent: 251 250 248;
+    --info: 42 79 168;
+    --info-soft: 223 231 250;
+    --ok: 28 102 80;
+    --ok-soft: 216 237 229;
+    --warn: 116 80 16;
+    --warn-soft: 244 232 205;
+    --bad: 160 44 59;
+    --bad-soft: 248 224 226;
 
-    --shade: 38 46 42;
+    --todo: 79 80 92;
+    --progress: 56 90 192;
+    --blocked: 146 20 36;
+    --review: 154 104 37;
+    --done: 37 141 114;
+    --glyph: 251 250 248;
+
+    --shade: 40 34 54;
+    --key-face: 255 255 255;
+    --key-side: 196 192 206;
     --glint: 1;
     --plate:
       inset 0 1px 0 rgb(255 255 255), 0 0 0 1px rgb(var(--shade) / 0.08),
@@ -57,35 +64,42 @@
     --drop: linear(0, 0.32 9%, 0.78 21%, 1.02 33%, 1.045 41%, 1.02 55%, 0.996 72%, 1);
   }
 
-  .dark {
+  /* .midnight keeps an area dark in both themes: the navigation, the board and the sign-in scene */
+  .dark,
+  .midnight {
     color-scheme: dark;
-    --canvas: 24 27 29;
-    --surface: 37 41 44;
-    --sunken: 31 34 37;
-    --line: 57 62 66;
-    --line-strong: 126 134 138;
-    --ink: 237 239 235;
-    --ink-2: 193 199 196;
-    --ink-3: 174 181 179;
-    --accent: 126 205 213;
-    --accent-soft: 30 58 63;
-    --ok: 133 212 162;
-    --ok-soft: 29 58 42;
-    --info: 158 193 246;
-    --info-soft: 34 52 80;
-    --warn: 236 190 108;
-    --warn-soft: 66 51 24;
-    --bad: 249 160 150;
-    --bad-soft: 78 38 34;
+    --canvas: 18 18 22;
+    --surface: 29 29 35;
+    --sunken: 21 21 25;
+    --line: 51 51 60;
+    --line-strong: 129 128 141;
+    --ink: 244 240 232;
+    --ink-2: 201 196 187;
+    --ink-3: 165 160 154;
 
-    --todo: 146 154 150;
-    --progress: 84 133 234;
-    --blocked: 218 88 70;
-    --review: 226 168 54;
-    --done: 58 163 108;
+    --accent: 185 173 223;
+    --accent-soft: 44 40 64;
+    --on-accent: 23 20 31;
+    --info: 147 177 247;
+    --info-soft: 28 39 68;
+    --ok: 127 207 174;
+    --ok-soft: 24 49 42;
+    --warn: 220 188 124;
+    --warn-soft: 53 44 27;
+    --bad: 240 154 160;
+    --bad-soft: 61 32 37;
+
+    --todo: 125 126 139;
+    --progress: 70 111 229;
+    --blocked: 192 68 76;
+    --review: 242 202 129;
+    --done: 89 192 154;
+    --glyph: 15 15 19;
 
     --shade: 0 0 0;
-    --glint: 0.12;
+    --key-face: 43 43 52;
+    --key-side: 9 9 12;
+    --glint: 0.1;
     --plate:
       inset 0 1px 0 rgb(255 255 255 / 0.07), 0 0 0 1px rgb(0 0 0 / 0.32),
       1px 2px 4px rgb(0 0 0 / 0.28), 6px 14px 24px -10px rgb(0 0 0 / 0.5);
@@ -93,6 +107,10 @@
       inset 0 1px 0 rgb(255 255 255 / 0.1), 0 0 0 1px rgb(0 0 0 / 0.4),
       2px 5px 8px rgb(0 0 0 / 0.35), 14px 26px 40px -14px rgb(0 0 0 / 0.7);
     --well: inset 0 0 0 1px rgb(255 255 255 / 0.2), inset 1px 2px 4px rgb(0 0 0 / 0.5);
+  }
+
+  .midnight {
+    color: rgb(var(--ink));
   }
 
   html,
@@ -125,7 +143,7 @@
   }
 
   dialog::backdrop {
-    background: rgb(var(--shade) / 0.42);
+    background: rgb(9 9 12 / 0.58);
     transition: background-color var(--move) linear;
   }
 }
@@ -141,25 +159,27 @@
     box-shadow: var(--well);
   }
 
+  .field {
+    box-shadow:
+      inset 0 0 0 1px rgb(var(--line-strong)),
+      inset 1px 2px 3px rgb(var(--shade) / 0.14);
+  }
+
   /* A key has a face and a side. Pressing it uses up the side. */
   .key {
-    --face: var(--surface);
-    --side: 196 199 191;
+    --face: var(--key-face);
+    --side: rgb(var(--key-side));
     --travel: 2px;
     background: rgb(var(--face));
     box-shadow:
       inset 0 1px 0 rgb(255 255 255 / calc(var(--glint) * 0.9)),
       inset 0 0 0 1px rgb(var(--shade) / 0.1),
-      0 var(--travel) 0 rgb(var(--side)),
+      0 var(--travel) 0 var(--side),
       1px calc(var(--travel) + 2px) 4px rgb(var(--shade) / 0.24);
     transition:
       transform var(--quick) var(--settle),
       box-shadow var(--quick) var(--settle),
       background-color var(--quick) linear;
-  }
-  .dark .key {
-    --face: 58 64 68;
-    --side: 17 19 21;
   }
   .key:hover:not(:disabled) {
     --travel: 3px;
@@ -169,30 +189,34 @@
     --travel: 0px;
     transform: translateY(2px);
   }
-  .key-ink,
-  .dark .key-ink {
-    --face: 38 45 47;
-    --side: 12 15 16;
-    --glint: 0.2;
-    color: rgb(250 250 247);
-  }
-  .dark .key-ink {
-    --face: 232 235 229;
-    --side: 150 156 149;
-    --glint: 1;
-    color: rgb(24 28 29);
+  .key-main {
+    --face: var(--accent);
+    --side: color-mix(in srgb, rgb(var(--accent)) 58%, black);
+    --glint: 0.24;
+    color: rgb(var(--on-accent));
   }
   .key-bad {
     color: rgb(var(--bad));
   }
 
-  /* Fired enamel, the same as on the board. Set --enamel to a status colour. */
+  /* Fired enamel, the same as on the board. Use <Tile>, which also engraves the status mark. */
+  .mark {
+    height: 82%;
+    max-height: 1.1rem;
+    aspect-ratio: 1;
+    flex: none;
+    fill: none;
+    stroke: rgb(var(--glyph));
+    stroke-width: 2.2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
   .tile {
     --thick: 2px;
-    background: linear-gradient(rgb(255 255 255 / 0.16), rgb(255 255 255 / 0) 60%)
-      rgb(var(--enamel));
+    background: linear-gradient(rgb(255 255 255 / 0.1), rgb(255 255 255 / 0) 60%) rgb(var(--enamel));
     box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.4),
+      inset 0 1px 0 rgb(255 255 255 / 0.28),
       0 var(--thick) 0 color-mix(in srgb, rgb(var(--enamel)) 68%, black),
       1px calc(var(--thick) + 1px) 2px rgb(var(--shade) / 0.3);
   }

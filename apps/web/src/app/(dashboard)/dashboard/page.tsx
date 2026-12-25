@@ -66,7 +66,7 @@ function Figure({
   );
 }
 
-const viewAll = 'text-xs font-medium text-accent hover:underline';
+const viewAll = 'text-xs font-medium text-info hover:underline';
 
 export default function DashboardPage() {
   const { user, activeOrganization } = useAuth();
@@ -174,7 +174,7 @@ export default function DashboardPage() {
             projectName={(id) => projectNames.get(id)}
           />
         ) : null}
-        <div className="plate grid grid-cols-2 overflow-hidden lg:grid-cols-4 [&>*]:shadow-[inset_-1px_0_0_rgb(var(--shade)/0.12),inset_0_-1px_0_rgb(var(--shade)/0.12)]">
+        <div className="plate grid grid-cols-2 overflow-hidden lg:grid-cols-4 [&>*]:shadow-[inset_-1px_0_0_rgb(var(--line)),inset_0_-1px_0_rgb(var(--line))]">
           <Figure
             href="/tasks?state=open"
             label="Open"

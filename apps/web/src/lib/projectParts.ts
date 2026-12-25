@@ -7,12 +7,12 @@ export function projectParts(health: {
   blocked_tasks: number;
 }): StackPart[] {
   return [
-    { label: 'Done', count: health.completed_tasks, color: '--done' },
+    { label: 'Done', count: health.completed_tasks, tone: 'done' },
     {
       label: 'Open',
       count: Math.max(0, health.total_tasks - health.completed_tasks - health.blocked_tasks),
-      color: '--todo',
+      tone: 'todo',
     },
-    { label: 'Blocked', count: health.blocked_tasks, color: '--blocked' },
+    { label: 'Blocked', count: health.blocked_tasks, tone: 'blocked' },
   ];
 }

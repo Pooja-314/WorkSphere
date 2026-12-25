@@ -2,8 +2,9 @@
 
 import React from 'react';
 import { PageObject } from '@/components/PageObject';
-import { Button, cx } from '@/components/ui';
+import { Button, cx, Tile } from '@/components/ui';
 import { humanize } from '@/lib/format';
+import type { Tone } from '@/lib/status';
 
 /** Grey rows in the shape of what is coming. The label is read out, not drawn. */
 export function LoadingState({
@@ -82,25 +83,25 @@ export function FormError({ children }: { children: React.ReactNode }) {
 }
 
 /** Which enamel a state gets. The word always stands beside it, so colour never carries it alone. */
-const MARKS: Record<string, string> = {
-  ACTIVE: '--done',
-  DONE: '--done',
-  SUCCEEDED: '--done',
-  DELIVERED: '--done',
-  COMPLETED: '--done',
-  ACCEPTED: '--done',
-  HEALTHY: '--done',
-  IN_PROGRESS: '--progress',
-  RUNNING: '--progress',
-  OPEN: '--progress',
-  IN_REVIEW: '--review',
-  PENDING: '--review',
-  ON_HOLD: '--review',
-  AT_RISK: '--review',
-  BLOCKED: '--blocked',
-  FAILED: '--blocked',
-  DEAD_LETTER: '--blocked',
-  CRITICAL: '--blocked',
+const TONES: Record<string, Tone> = {
+  ACTIVE: 'done',
+  DONE: 'done',
+  SUCCEEDED: 'done',
+  DELIVERED: 'done',
+  COMPLETED: 'done',
+  ACCEPTED: 'done',
+  HEALTHY: 'done',
+  IN_PROGRESS: 'progress',
+  RUNNING: 'progress',
+  OPEN: 'progress',
+  IN_REVIEW: 'review',
+  PENDING: 'review',
+  ON_HOLD: 'review',
+  AT_RISK: 'review',
+  BLOCKED: 'blocked',
+  FAILED: 'blocked',
+  DEAD_LETTER: 'blocked',
+  CRITICAL: 'blocked',
 };
 
 const PRIORITY_LEVELS: Record<string, number> = { LOW: 1, MEDIUM: 2, HIGH: 3, URGENT: 4 };
@@ -115,7 +116,7 @@ function PriorityMark({ level }: { level: number }) {
           style={{ height: `${bar * 25}%` }}
           className={cx(
             'w-[3px] rounded-[1px]',
-            bar > level ? 'bg-line-strong/35' : level === 4 ? 'bg-blocked' : 'bg-ink-2',
+            bar > level ? 'bg-line-strong/35' : level === 4 ? 'bg-bad' : 'bg-ink-2',
           )}
         />
       ))}
@@ -130,11 +131,7 @@ export function StatusBadge({ value }: { value: string }) {
       {level ? (
         <PriorityMark level={level} />
       ) : (
-        <span
-          aria-hidden="true"
-          className="tile h-2.5 w-3 rounded-[2px]"
-          style={{ '--enamel': `var(${MARKS[value] ?? '--todo'})` } as React.CSSProperties}
-        />
+        <Tile tone={TONES[value] ?? 'todo'} className="h-4 w-5 rounded-[3px]" />
       )}
       {humanize(value)}
     </span>

@@ -26,7 +26,7 @@ import {
   Panel,
   SearchInput,
   Select,
-  STATUS_COLORS,
+  Tile,
   Td,
   Th,
 } from '@/components/ui';
@@ -43,6 +43,7 @@ import {
   writeSavedStatusFilter,
   type TaskStatusFilter,
 } from '@/lib/taskFilterPersistence';
+import { STATUS_TONES } from '@/lib/status';
 import { toast } from '@/lib/toast';
 import {
   TASK_PRIORITIES,
@@ -575,12 +576,9 @@ function TasksPageContent() {
                   <Td>
                     {canEditTasks ? (
                       <span className="flex items-center gap-2">
-                        <span
-                          aria-hidden="true"
-                          className={cx(
-                            'tile h-4 w-5 shrink-0 rounded-[4px] max-sm:hidden',
-                            STATUS_COLORS[task.status],
-                          )}
+                        <Tile
+                          tone={STATUS_TONES[task.status]}
+                          className="h-5 w-6 shrink-0 rounded-[4px] max-sm:hidden"
                         />
                         <Select
                           aria-label={`Status for ${task.title}`}

@@ -132,7 +132,10 @@ export function SidebarNav({
   });
 
   return (
-    <aside aria-label="Primary navigation" className="flex h-full w-full flex-col bg-canvas">
+    <aside
+      aria-label="Primary navigation"
+      className="midnight flex h-full w-full flex-col bg-canvas"
+    >
       <div className="px-5 pb-3 pt-5">
         <Link href="/dashboard" onClick={onNavigate} aria-label="WorkSphere home">
           <Logo />
@@ -179,7 +182,7 @@ export function SidebarNav({
               href="/organizations/new"
               data-testid="sidebar-new-org-link"
               onClick={onNavigate}
-              className="rounded-sm py-1 text-accent hover:underline"
+              className="rounded-sm py-1 text-info hover:underline"
             >
               New organization
             </Link>
@@ -222,16 +225,22 @@ export function SidebarNav({
                         )}
                       >
                         <Icon
-                          className={cx(
-                            'h-4 w-4 shrink-0',
-                            isActive && 'text-accent dark:text-ink',
-                          )}
+                          className={cx('h-4 w-4 shrink-0', isActive && 'text-accent')}
                           strokeWidth={1.75}
                           aria-hidden={true}
                         />
                         <span className="flex-1 truncate">{item.label}</span>
                         {item.note && (
-                          <span className="text-xs font-semibold text-accent">{item.note}</span>
+                          <span
+                            className={cx(
+                              'text-xs font-semibold',
+                              item.note === 'Read only'
+                                ? 'text-ink-3'
+                                : 'min-w-5 rounded-full bg-accent px-1.5 text-center text-accent-on',
+                            )}
+                          >
+                            {item.note}
+                          </span>
                         )}
                       </Link>
                     </li>
