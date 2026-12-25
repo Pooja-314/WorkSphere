@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import {
   API_BASE_URL,
   SEED_EMAILS,
@@ -775,5 +775,87 @@ test.describe('10. Everyday flows', () => {
       await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
       expect(await page.evaluate(() => document.body.scrollWidth)).toBeLessThanOrEqual(375);
     }
+  });
+});
+
+// =============================================================================
+// 11. Theme
+// =============================================================================
+test.describe('11. Theme', () => {
+  const MIDNIGHT = 'rgb(18, 18, 22)';
+  const DAYLIGHT = 'rgb(229, 227, 233)';
+
+  /** Every page background the browser is about to paint, from the first frame on. */
+  async function watchPaints(page: Page) {
+    await page.addInitScript(() => {
+      const seen = new Set<string>();
+      Object.assign(window, { paints: seen });
+      const look = () => {
+        if (document.body) seen.add(getComputedStyle(document.body).backgroundColor);
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    });
+    return () => page.evaluate(() => [...(window as unknown as { paints: Set<string> }).paints]);
+  }
+
+  for (const colorScheme of ['light', 'dark'] as const) {
+    test(`a new visitor gets Midnight on a ${colorScheme} system, without a flash`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme });
+      const paints = await watchPaints(page);
+      await page.goto('/login');
+      await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+      expect(await paints()).toEqual([MIDNIGHT]);
+    });
+
+    test(`a saved Daylight choice survives on a ${colorScheme} system, without a flash`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme });
+      await page.addInitScript(() => localStorage.setItem('worksphere:theme', 'light'));
+      const paints = await watchPaints(page);
+      await page.goto('/login');
+      await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+      expect(await paints()).toEqual([DAYLIGHT]);
+    });
+  }
+
+  test('switching is remembered across pages, reloads and signing out', async ({ page }) => {
+    const paints = await watchPaints(page);
+    await loginViaUi(page, SEED_EMAILS.alphaOwner);
+    const body = page.locator('body');
+    await expect(body).toHaveCSS('background-color', MIDNIGHT);
+
+    await page.getByRole('button', { name: 'Switch to light mode' }).click();
+    await expect(body).toHaveCSS('background-color', DAYLIGHT);
+    await page.goto('/analytics');
+    await expect(page.getByRole('heading', { name: 'Analytics' })).toBeVisible();
+    expect(await paints()).toEqual([DAYLIGHT]);
+
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await expect(page).toHaveURL(/\/login/);
+    await expect(body).toHaveCSS('background-color', DAYLIGHT);
+
+    await loginViaUi(page, SEED_EMAILS.alphaOwner);
+    await page.goto('/profile');
+    await page.getByRole('button', { name: 'Use Midnight' }).click();
+    await page.reload();
+    await expect(page.getByText('This device uses Midnight')).toBeVisible();
+    expect(await paints()).toEqual([MIDNIGHT]);
+  });
+
+  test('works where the browser blocks storage', async ({ page }) => {
+    await page.addInitScript(() =>
+      Object.defineProperty(window, 'localStorage', {
+        get() {
+          throw new DOMException('Blocked', 'SecurityError');
+        },
+      }),
+    );
+    await page.goto('/login');
+    await expect(page.locator('body')).toHaveCSS('background-color', MIDNIGHT);
+    await expect(page.getByLabel(/work email/i)).toBeEditable();
   });
 });

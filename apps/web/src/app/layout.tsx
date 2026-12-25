@@ -10,12 +10,15 @@ export const metadata: Metadata = {
   description: 'Projects, tasks and automation for teams that work across organizations.',
 };
 
-/** Runs before first paint so a saved or system theme never flashes the wrong colours. */
-const applyThemeScript = `try{var t=localStorage.getItem('${THEME_STORAGE_KEY}');if(t==='dark'||(t!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.classList.add('dark')}catch(e){}`;
+/**
+ * Midnight is in the HTML itself, so it needs no script. This runs before first paint and only steps
+ * in for someone who chose Daylight, so neither theme ever flashes the other.
+ */
+const applyThemeScript = `try{if(localStorage.getItem('${THEME_STORAGE_KEY}')==='light')document.documentElement.classList.remove('dark')}catch(e){}`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" className="dark" suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: applyThemeScript }} />
       </head>

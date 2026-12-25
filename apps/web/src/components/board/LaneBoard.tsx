@@ -186,7 +186,7 @@ export function LaneBoard({
                       <span className="mt-1 block truncate text-xs text-ink-3">
                         {projectName(task.projectId)}
                       </span>
-                      <span className="mt-2.5 flex items-center justify-between gap-2 text-xs">
+                      <span className="mt-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs">
                         <StatusBadge value={task.priority} />
                         <DueDate task={task} />
                       </span>

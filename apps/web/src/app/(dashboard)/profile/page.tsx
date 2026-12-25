@@ -96,9 +96,12 @@ export default function ProfilePage() {
 
       <Panel title="Appearance">
         <div className="flex items-center justify-between gap-4">
-          <p>This device uses the {theme} theme.</p>
+          <p>
+            This device uses{' '}
+            {theme === 'dark' ? 'Midnight, the dark theme' : 'Daylight, the light theme'}.
+          </p>
           <Button variant="secondary" size="sm" onClick={toggleTheme}>
-            Use {theme === 'dark' ? 'light' : 'dark'} theme
+            Use {theme === 'dark' ? 'Daylight' : 'Midnight'}
           </Button>
         </div>
       </Panel>

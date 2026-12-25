@@ -32,6 +32,7 @@ All values live in `src/app/globals.css`. Components use the names, never a hex 
 | In review   | Eye     | `#f2ca81` | `#9a6825` |
 | Done        | Tick    | `#59c09a` | `#258d72` |
 
+- Midnight is the default and is written into the HTML. Someone who chose Daylight keeps it (`src/lib/theme.ts`), and the root layout applies it before the first paint.
 - `.midnight` keeps an area dark in both themes: the navigation, the board and the sign-in scene.
 - Text needs 4.5:1, and tiles, marks and field edges need 3:1. `tests/palette.test.ts` fails if a value drops below that.
 - The five statuses were chosen to stay apart for red-blind and green-blind people. Check that again before changing one.

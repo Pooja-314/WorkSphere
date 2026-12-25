@@ -136,14 +136,14 @@ Build all TypeScript workspaces:
 npm run build
 ```
 
-Start each service in its own terminal:
+Start each service in its own terminal, from the repository root so that each one finds `.env`:
 
 ```bash
 # Terminal 1 — FastAPI Analytics (http://127.0.0.1:8000)
-cd apps/analytics && uvicorn app.main:app --host 127.0.0.1 --port 8000
+uvicorn app.main:app --app-dir apps/analytics --env-file .env --host 127.0.0.1 --port 8000
 
 # Terminal 2 — Express Core API (http://127.0.0.1:4000)
-npm run start -w @worksphere/api
+node apps/api/dist/server.js
 
 # Terminal 3 — BullMQ Background Worker
 npm run start -w @worksphere/worker

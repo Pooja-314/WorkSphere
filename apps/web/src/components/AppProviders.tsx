@@ -14,7 +14,7 @@ interface ThemeContextValue {
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
-  theme: 'light',
+  theme: 'dark',
   toggleTheme: () => {},
 });
 
@@ -37,9 +37,9 @@ export function ForgetDataOnSignOut() {
 }
 
 export function AppProviders({ children }: { children: React.ReactNode }) {
-  const [theme, setTheme] = useState<Theme>('light');
+  const [theme, setTheme] = useState<Theme>('dark');
 
-  // The inline script in the root layout has already set the class
+  // The page is already in the right theme: see the root layout
   useEffect(() => setTheme(currentTheme()), []);
 
   const value = useMemo(
