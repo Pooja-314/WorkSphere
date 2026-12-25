@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { PageObject } from '@/components/PageObject';
 import { Button, cx } from '@/components/ui';
 import { humanize } from '@/lib/format';
 
@@ -16,9 +17,9 @@ export function LoadingState({
     <div role="status" aria-live="polite" className="space-y-3 p-4">
       <span className="sr-only">{label}</span>
       {Array.from({ length: rows }, (_, i) => (
-        <div key={i} className="flex animate-pulse items-center gap-4" aria-hidden="true">
-          <div className="h-4 flex-1 rounded-sm bg-sunken" />
-          <div className="h-4 w-20 rounded-sm bg-sunken" />
+        <div key={i} className="flex items-center gap-4" aria-hidden="true">
+          <div className="shimmer h-5 flex-1 rounded-sm" />
+          <div className="shimmer h-5 w-20 rounded-sm" />
         </div>
       ))}
     </div>
@@ -35,7 +36,8 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="px-4 py-10 text-center">
+    <div className="px-4 pb-10 pt-5 text-center">
+      <PageObject name="empty" className="mx-auto w-40" />
       <h3 className="font-semibold text-ink">{title}</h3>
       <p className="mx-auto mt-1 max-w-md text-ink-2">{description}</p>
       {action && <div className="mt-4">{action}</div>}
@@ -55,7 +57,7 @@ export function ErrorState({
   return (
     <div
       role="alert"
-      className="flex flex-col items-start justify-between gap-3 rounded-lg border border-bad/40 bg-bad-soft p-4 text-bad sm:flex-row sm:items-center"
+      className="flex flex-col items-start justify-between gap-3 rounded-lg bg-bad-soft p-4 text-bad shadow-plate sm:flex-row sm:items-center"
     >
       <div>
         <h3 className="font-semibold">{title}</h3>
@@ -73,52 +75,67 @@ export function ErrorState({
 /** Error line inside a form. */
 export function FormError({ children }: { children: React.ReactNode }) {
   return children ? (
-    <div role="alert" className="rounded bg-bad-soft px-3 py-2 font-medium text-bad">
+    <div role="alert" className="drop-in rounded bg-bad-soft px-3 py-2 font-medium text-bad">
       {children}
     </div>
   ) : null;
 }
 
-const TONES = {
-  ok: 'bg-ok-soft text-ok',
-  info: 'bg-info-soft text-info',
-  accent: 'bg-accent-soft text-accent',
-  warn: 'bg-warn-soft text-warn',
-  bad: 'bg-bad-soft text-bad',
-  plain: 'bg-sunken text-ink-2',
-} as const;
-
-const BADGE_TONES: Record<string, keyof typeof TONES> = {
-  ACTIVE: 'ok',
-  DONE: 'ok',
-  SUCCEEDED: 'ok',
-  DELIVERED: 'ok',
-  COMPLETED: 'ok',
-  ACCEPTED: 'ok',
-  HEALTHY: 'ok',
-  IN_PROGRESS: 'info',
-  RUNNING: 'info',
-  OPEN: 'info',
-  IN_REVIEW: 'accent',
-  PENDING: 'warn',
-  ON_HOLD: 'warn',
-  HIGH: 'warn',
-  AT_RISK: 'warn',
-  URGENT: 'bad',
-  BLOCKED: 'bad',
-  FAILED: 'bad',
-  DEAD_LETTER: 'bad',
-  CRITICAL: 'bad',
+/** Which enamel a state gets. The word always stands beside it, so colour never carries it alone. */
+const MARKS: Record<string, string> = {
+  ACTIVE: '--done',
+  DONE: '--done',
+  SUCCEEDED: '--done',
+  DELIVERED: '--done',
+  COMPLETED: '--done',
+  ACCEPTED: '--done',
+  HEALTHY: '--done',
+  IN_PROGRESS: '--progress',
+  RUNNING: '--progress',
+  OPEN: '--progress',
+  IN_REVIEW: '--review',
+  PENDING: '--review',
+  ON_HOLD: '--review',
+  AT_RISK: '--review',
+  BLOCKED: '--blocked',
+  FAILED: '--blocked',
+  DEAD_LETTER: '--blocked',
+  CRITICAL: '--blocked',
 };
 
-export function StatusBadge({ value }: { value: string }) {
+const PRIORITY_LEVELS: Record<string, number> = { LOW: 1, MEDIUM: 2, HIGH: 3, URGENT: 4 };
+
+/** Four rising bars, filled to the level. */
+function PriorityMark({ level }: { level: number }) {
   return (
-    <span
-      className={cx(
-        'inline-flex whitespace-nowrap rounded-sm px-2 py-0.5 text-xs font-medium',
-        TONES[BADGE_TONES[value] ?? 'plain'],
+    <span aria-hidden="true" className="flex h-3 items-end gap-px">
+      {[1, 2, 3, 4].map((bar) => (
+        <span
+          key={bar}
+          style={{ height: `${bar * 25}%` }}
+          className={cx(
+            'w-[3px] rounded-[1px]',
+            bar > level ? 'bg-line-strong/35' : level === 4 ? 'bg-blocked' : 'bg-ink-2',
+          )}
+        />
+      ))}
+    </span>
+  );
+}
+
+export function StatusBadge({ value }: { value: string }) {
+  const level = PRIORITY_LEVELS[value];
+  return (
+    <span className="inline-flex items-center gap-2 whitespace-nowrap text-xs font-medium text-ink-2">
+      {level ? (
+        <PriorityMark level={level} />
+      ) : (
+        <span
+          aria-hidden="true"
+          className="tile h-2.5 w-3 rounded-[2px]"
+          style={{ '--enamel': `var(${MARKS[value] ?? '--todo'})` } as React.CSSProperties}
+        />
       )}
-    >
       {humanize(value)}
     </span>
   );

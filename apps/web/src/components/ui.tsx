@@ -1,9 +1,11 @@
 'use client';
 
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Loader2, Search, X } from 'lucide-react';
 import type { TaskStatus } from '@/lib/types';
+import { PageObject, type ObjectName } from '@/components/PageObject';
 import { humanize } from '@/lib/format';
+import { motionAllowed } from '@/lib/motion';
 import { dismissToast, useToasts } from '@/lib/toast';
 
 export function cx(...parts: Array<string | false | null | undefined>): string {
@@ -17,16 +19,16 @@ export function cx(...parts: Array<string | false | null | undefined>): string {
 type ButtonVariant = 'primary' | 'secondary' | 'quiet' | 'danger';
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
-  primary: 'bg-ink text-canvas hover:bg-ink/85',
-  secondary: 'border border-line-strong/60 bg-surface text-ink hover:bg-sunken',
-  quiet: 'text-ink-2 hover:bg-sunken hover:text-ink',
-  danger: 'border border-bad/50 bg-surface text-bad hover:bg-bad-soft',
+  primary: 'key key-ink',
+  secondary: 'key text-ink',
+  quiet: 'text-ink-2 transition-colors hover:bg-sunken hover:text-ink',
+  danger: 'key key-bad',
 };
 
 /** Shared by buttons and by links that look like buttons. */
 export function buttonClass(variant: ButtonVariant = 'primary', size: 'sm' | 'md' = 'md'): string {
   return cx(
-    'inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded font-medium transition-colors',
+    'inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded font-medium',
     'disabled:cursor-not-allowed disabled:opacity-55',
     size === 'sm' ? 'h-8 px-3 text-xs' : 'h-9 px-4 text-sm',
     BUTTON_VARIANTS[variant],
@@ -74,9 +76,9 @@ export function IconButton({
       type="button"
       {...rest}
       aria-label={label}
-      title={label}
+      data-tip={label}
       className={cx(
-        'inline-flex h-9 w-9 shrink-0 items-center justify-center rounded text-ink-2 transition-colors',
+        'inline-flex h-9 w-9 shrink-0 items-center justify-center rounded text-ink-2 transition duration-150 active:scale-90',
         'disabled:cursor-not-allowed disabled:opacity-55',
         danger ? 'hover:bg-bad-soft hover:text-bad' : 'hover:bg-sunken hover:text-ink',
         className,
@@ -92,7 +94,7 @@ export function IconButton({
 // ---------------------------------------------------------------------------
 
 const CONTROL =
-  'rounded border border-line-strong/70 bg-surface text-sm text-ink transition-colors placeholder:text-ink-3 hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-60 aria-[invalid=true]:border-bad';
+  'well text-sm text-ink transition-[background-color,box-shadow] duration-150 placeholder:text-ink-3 focus:bg-surface disabled:cursor-not-allowed disabled:opacity-60 aria-[invalid=true]:shadow-[inset_0_0_0_2px_rgb(var(--bad))]';
 
 export const Input = React.forwardRef<HTMLInputElement, React.ComponentPropsWithoutRef<'input'>>(
   function Input({ className, ...rest }, ref) {
@@ -211,18 +213,27 @@ export function PageHeader({
   title,
   description,
   actions,
+  object,
 }: {
   title: string;
   description?: React.ReactNode;
   actions?: React.ReactNode;
+  /** The page's own object, from public/art. */
+  object?: ObjectName;
 }) {
   return (
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-      <div className="min-w-0">
-        <h1 className="break-words text-xl font-semibold text-ink">{title}</h1>
-        {description && <p className="mt-1 max-w-prose text-ink-2">{description}</p>}
+    <div className="flex items-end gap-4">
+      <div className="min-w-0 flex-1">
+        <h1 className="break-words text-xl font-semibold text-ink sm:text-2xl">{title}</h1>
+        {description && <p className="mt-1.5 max-w-prose text-ink-2">{description}</p>}
+        {actions && <div className="mt-4 flex flex-wrap items-center gap-2.5">{actions}</div>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      {object && (
+        <PageObject
+          name={object}
+          className="-mb-5 -mt-3 w-28 self-end max-[360px]:hidden sm:-mb-7 sm:-mt-6 sm:w-48"
+        />
+      )}
     </div>
   );
 }
@@ -249,7 +260,7 @@ export function Panel({
     <section
       aria-labelledby={title && !rest['aria-label'] ? headingId : undefined}
       {...rest}
-      className={cx('min-w-0 rounded-lg border border-line bg-surface', className)}
+      className={cx('plate min-w-0', className)}
     >
       {title && (
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line px-4 py-3">
@@ -262,7 +273,9 @@ export function Panel({
           {actions}
         </div>
       )}
-      <div className={flush ? '' : 'p-4'}>{children}</div>
+      <div className={flush ? cx('overflow-hidden', title ? 'rounded-b-lg' : 'rounded-lg') : 'p-4'}>
+        {children}
+      </div>
     </section>
   );
 }
@@ -352,11 +365,11 @@ export function Pagination({
 // ---------------------------------------------------------------------------
 
 export const STATUS_COLORS: Record<TaskStatus, string> = {
-  DONE: 'bg-ok',
-  IN_REVIEW: 'bg-accent',
-  IN_PROGRESS: 'bg-info',
-  BLOCKED: 'bg-bad',
-  TODO: 'bg-line-strong',
+  DONE: '[--enamel:var(--done)]',
+  IN_REVIEW: '[--enamel:var(--review)]',
+  IN_PROGRESS: '[--enamel:var(--progress)]',
+  BLOCKED: '[--enamel:var(--blocked)]',
+  TODO: '[--enamel:var(--todo)]',
 };
 
 const RAIL_ORDER = Object.keys(STATUS_COLORS) as TaskStatus[];
@@ -384,12 +397,17 @@ export function StatusRail({
       <div
         role="img"
         aria-label={`${label}: ${summary}`}
-        className={cx('flex gap-0.5 overflow-hidden rounded-sm bg-sunken', legend ? 'h-4' : 'h-2')}
+        className={cx('well flex gap-0.5', legend ? 'h-9 p-1.5 pb-2' : 'h-3.5 p-0.5 pb-1')}
       >
         {parts.map(
-          ({ status, count }) =>
+          ({ status, count }, i) =>
             count > 0 && (
-              <span key={status} className={STATUS_COLORS[status]} style={{ flexGrow: count }} />
+              <span
+                key={status}
+                data-tip={`${humanize(status)}: ${count} of ${total} (${Math.round((count / total) * 100)}%)`}
+                className={cx('tile grow-x rounded-sm', STATUS_COLORS[status])}
+                style={{ flexGrow: count, animationDelay: `${i * 60}ms` }}
+              />
             ),
         )}
       </div>
@@ -399,7 +417,7 @@ export function StatusRail({
             <li key={status} className="flex items-center gap-2 text-ink-2">
               <span
                 aria-hidden="true"
-                className={cx('h-2.5 w-2.5 rounded-sm', STATUS_COLORS[status])}
+                className={cx('tile h-2.5 w-3 rounded-[2px]', STATUS_COLORS[status])}
               />
               {humanize(status)}
               <span className="font-semibold text-ink">{count}</span>
@@ -415,10 +433,15 @@ export function StatusRail({
 // Dialogs: native <dialog> brings the focus trap, Escape and inert background
 // ---------------------------------------------------------------------------
 
+const DialogClose = createContext<() => void>(() => undefined);
+/** Closes the dialog around this component, with its closing movement. */
+export const useDialogClose = () => useContext(DialogClose);
+
 const DIALOG_SHAPES = {
-  center: '!m-auto max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-lg rounded-lg border',
-  right: '!my-0 !ml-auto !mr-0 h-dvh max-h-none w-full max-w-2xl border-l',
-  left: '!my-0 !ml-0 !mr-auto h-dvh max-h-none w-72 max-w-[85vw] border-r',
+  center:
+    '!m-auto max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-lg rounded-lg [--enter-y:14px]',
+  right: '!my-0 !ml-auto !mr-0 h-dvh max-h-none w-full max-w-2xl [--enter-x:40px]',
+  left: '!my-0 !ml-0 !mr-auto h-dvh max-h-none w-72 max-w-[85vw] [--enter-x:-40px]',
 } as const;
 
 export function Dialog({
@@ -435,6 +458,18 @@ export function Dialog({
   children: React.ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+
+  // Leaves the way it came in, then tells the page. Without motion it closes at once.
+  const close = () => {
+    const dialog = ref.current;
+    if (!dialog || dialog.dataset.closing !== undefined) return;
+    if (!motionAllowed()) {
+      onClose();
+      return;
+    }
+    dialog.dataset.closing = '';
+    setTimeout(onClose, 150);
+  };
 
   useEffect(() => {
     const dialog = ref.current;
@@ -455,28 +490,29 @@ export function Dialog({
       onCancel={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        close();
       }}
       onMouseDown={(e) => {
         if (dismissOnBackdrop && e.target === ref.current) {
-          onClose();
+          close();
         }
       }}
       className={cx(
-        'overflow-y-auto border-line bg-surface p-0 text-ink shadow-float',
+        'overflow-y-auto border-0 bg-surface p-0 text-ink shadow-raised',
         DIALOG_SHAPES[shape],
       )}
     >
-      {children}
+      <DialogClose.Provider value={close}>{children}</DialogClose.Provider>
     </dialog>
   );
 }
 
-export function DialogHeader({ title, onClose }: { title: string; onClose: () => void }) {
+export function DialogHeader({ title }: { title: string }) {
+  const close = useDialogClose();
   return (
     <div className="flex items-center justify-between gap-4 border-b border-line py-2 pl-4 pr-2">
       <h2 className="text-base font-semibold">{title}</h2>
-      <IconButton label="Close" onClick={onClose}>
+      <IconButton label="Close" onClick={close}>
         <X className="h-4 w-4" aria-hidden={true} />
       </IconButton>
     </div>
@@ -566,7 +602,7 @@ export function Toaster() {
           key={message.id}
           role={message.kind === 'error' ? 'alert' : 'status'}
           className={cx(
-            'flex items-start justify-between gap-3 rounded-lg border bg-surface py-2 pl-4 pr-2 shadow-float',
+            'drop-in flex items-start justify-between gap-3 rounded-lg border bg-surface py-2 pl-4 pr-2 shadow-raised',
             message.kind === 'error' ? 'border-bad text-bad' : 'border-line text-ink',
           )}
         >

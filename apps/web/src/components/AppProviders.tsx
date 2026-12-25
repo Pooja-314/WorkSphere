@@ -3,6 +3,7 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Toaster } from '@/components/ui';
+import { Tactile } from '@/components/Tactile';
 import { AuthProvider, useAuth } from '@/lib/authContext';
 import { QueryProvider } from '@/lib/queryClient';
 import { applyTheme, currentTheme, type Theme } from '@/lib/theme';
@@ -61,6 +62,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
           {children}
         </AuthProvider>
         <Toaster />
+        <Tactile />
       </QueryProvider>
     </ThemeContext.Provider>
   );

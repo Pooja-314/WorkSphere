@@ -2,49 +2,97 @@
 @tailwind components;
 @tailwind utilities;
 
+/*
+ * The planning board
+ * ------------------
+ * Every screen is a bench under one light, up and to the left. Four depths, and nothing in between:
+ *   well   cut into the bench   fields you fill in, tracks, trays
+ *   bench  the page itself
+ *   plate  laid on the bench    panels
+ *   key    stands on a plate    anything you press, and it travels when you do
+ * Colour belongs to the enamel tiles, and a tile's colour always means a task status.
+ */
 @layer base {
   :root {
     color-scheme: light;
-    --canvas: 246 246 244;
-    --surface: 255 255 255;
-    --sunken: 238 238 235;
-    --line: 223 223 218;
-    --line-strong: 140 141 134;
-    --ink: 27 28 26;
-    --ink-2: 74 76 72;
-    --ink-3: 100 102 97;
-    --accent: 11 92 104;
-    --accent-soft: 223 238 239;
-    --ok: 28 102 60;
-    --ok-soft: 222 239 227;
-    --info: 35 86 154;
-    --info-soft: 225 234 247;
-    --warn: 128 77 4;
-    --warn-soft: 250 237 211;
+    --canvas: 231 232 228;
+    --surface: 252 252 250;
+    --sunken: 240 241 237;
+    --line: 216 218 211;
+    --line-strong: 126 131 126;
+    --ink: 30 35 36;
+    --ink-2: 70 77 76;
+    --ink-3: 91 97 95;
+    --accent: 14 90 102;
+    --accent-soft: 218 234 235;
+    --ok: 24 99 58;
+    --ok-soft: 218 236 224;
+    --info: 33 82 152;
+    --info-soft: 221 231 246;
+    --warn: 125 75 2;
+    --warn-soft: 249 234 203;
     --bad: 163 40 33;
-    --bad-soft: 251 229 226;
+    --bad-soft: 250 226 222;
+
+    --todo: 139 147 143;
+    --progress: 47 98 201;
+    --blocked: 200 64 47;
+    --review: 224 160 33;
+    --done: 42 138 86;
+
+    --shade: 38 46 42;
+    --glint: 1;
+    --plate:
+      inset 0 1px 0 rgb(255 255 255), 0 0 0 1px rgb(var(--shade) / 0.08),
+      1px 2px 3px rgb(var(--shade) / 0.08), 5px 12px 20px -10px rgb(var(--shade) / 0.2);
+    --raised:
+      inset 0 1px 0 rgb(255 255 255), 0 0 0 1px rgb(var(--shade) / 0.1),
+      2px 4px 6px rgb(var(--shade) / 0.1), 12px 24px 36px -14px rgb(var(--shade) / 0.32);
+    --well: inset 0 0 0 1px rgb(var(--shade) / 0.24), inset 1px 2px 3px rgb(var(--shade) / 0.14);
+
+    --quick: 120ms;
+    --move: 220ms;
+    --settle: cubic-bezier(0.2, 0.8, 0.2, 1);
+    /* Lands, goes a hair too far, comes back: how a tile drops into its slot */
+    --drop: linear(0, 0.32 9%, 0.78 21%, 1.02 33%, 1.045 41%, 1.02 55%, 0.996 72%, 1);
   }
 
   .dark {
     color-scheme: dark;
-    --canvas: 19 20 19;
-    --surface: 27 28 27;
-    --sunken: 37 39 37;
-    --line: 52 54 51;
-    --line-strong: 116 119 114;
-    --ink: 236 237 233;
-    --ink-2: 186 189 183;
-    --ink-3: 152 155 149;
-    --accent: 118 201 209;
-    --accent-soft: 27 53 57;
-    --ok: 128 206 156;
-    --ok-soft: 27 52 37;
-    --info: 143 184 241;
-    --info-soft: 30 46 70;
-    --warn: 231 183 99;
-    --warn-soft: 60 46 21;
-    --bad: 245 148 138;
-    --bad-soft: 71 34 31;
+    --canvas: 24 27 29;
+    --surface: 37 41 44;
+    --sunken: 31 34 37;
+    --line: 57 62 66;
+    --line-strong: 126 134 138;
+    --ink: 237 239 235;
+    --ink-2: 193 199 196;
+    --ink-3: 174 181 179;
+    --accent: 126 205 213;
+    --accent-soft: 30 58 63;
+    --ok: 133 212 162;
+    --ok-soft: 29 58 42;
+    --info: 158 193 246;
+    --info-soft: 34 52 80;
+    --warn: 236 190 108;
+    --warn-soft: 66 51 24;
+    --bad: 249 160 150;
+    --bad-soft: 78 38 34;
+
+    --todo: 146 154 150;
+    --progress: 84 133 234;
+    --blocked: 218 88 70;
+    --review: 226 168 54;
+    --done: 58 163 108;
+
+    --shade: 0 0 0;
+    --glint: 0.12;
+    --plate:
+      inset 0 1px 0 rgb(255 255 255 / 0.07), 0 0 0 1px rgb(0 0 0 / 0.32),
+      1px 2px 4px rgb(0 0 0 / 0.28), 6px 14px 24px -10px rgb(0 0 0 / 0.5);
+    --raised:
+      inset 0 1px 0 rgb(255 255 255 / 0.1), 0 0 0 1px rgb(0 0 0 / 0.4),
+      2px 5px 8px rgb(0 0 0 / 0.35), 14px 26px 40px -14px rgb(0 0 0 / 0.7);
+    --well: inset 0 0 0 1px rgb(255 255 255 / 0.2), inset 1px 2px 4px rgb(0 0 0 / 0.5);
   }
 
   html,
@@ -64,22 +112,231 @@
     font-variant-numeric: tabular-nums;
   }
 
+  h1,
+  h2,
+  h3 {
+    font-stretch: 110%;
+    letter-spacing: -0.005em;
+  }
+
   :focus-visible {
     outline: 2px solid rgb(var(--accent));
     outline-offset: 2px;
   }
 
   dialog::backdrop {
-    background: rgb(0 0 0 / 0.45);
+    background: rgb(var(--shade) / 0.42);
+    transition: background-color var(--move) linear;
+  }
+}
+
+@layer components {
+  .plate {
+    @apply rounded-lg bg-surface;
+    box-shadow: var(--plate);
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    *,
-    ::before,
-    ::after {
-      animation-duration: 0.01ms !important;
-      animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
+  .well {
+    @apply rounded bg-sunken;
+    box-shadow: var(--well);
+  }
+
+  /* A key has a face and a side. Pressing it uses up the side. */
+  .key {
+    --face: var(--surface);
+    --side: 196 199 191;
+    --travel: 2px;
+    background: rgb(var(--face));
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / calc(var(--glint) * 0.9)),
+      inset 0 0 0 1px rgb(var(--shade) / 0.1),
+      0 var(--travel) 0 rgb(var(--side)),
+      1px calc(var(--travel) + 2px) 4px rgb(var(--shade) / 0.24);
+    transition:
+      transform var(--quick) var(--settle),
+      box-shadow var(--quick) var(--settle),
+      background-color var(--quick) linear;
+  }
+  .dark .key {
+    --face: 58 64 68;
+    --side: 17 19 21;
+  }
+  .key:hover:not(:disabled) {
+    --travel: 3px;
+    transform: translateY(-1px);
+  }
+  .key:active:not(:disabled) {
+    --travel: 0px;
+    transform: translateY(2px);
+  }
+  .key-ink,
+  .dark .key-ink {
+    --face: 38 45 47;
+    --side: 12 15 16;
+    --glint: 0.2;
+    color: rgb(250 250 247);
+  }
+  .dark .key-ink {
+    --face: 232 235 229;
+    --side: 150 156 149;
+    --glint: 1;
+    color: rgb(24 28 29);
+  }
+  .key-bad {
+    color: rgb(var(--bad));
+  }
+
+  /* Fired enamel, the same as on the board. Set --enamel to a status colour. */
+  .tile {
+    --thick: 2px;
+    background: linear-gradient(rgb(255 255 255 / 0.16), rgb(255 255 255 / 0) 60%)
+      rgb(var(--enamel));
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.4),
+      0 var(--thick) 0 color-mix(in srgb, rgb(var(--enamel)) 68%, black),
+      1px calc(var(--thick) + 1px) 2px rgb(var(--shade) / 0.3);
+  }
+
+  /* Cards that follow the pointer. Tactile.tsx sets the angles and where the light falls. */
+  .tilt {
+    position: relative;
+    transform: perspective(900px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+    transition:
+      transform 360ms var(--settle),
+      box-shadow var(--move) var(--settle);
+    transform-style: preserve-3d;
+  }
+  .tilt:hover {
+    box-shadow: var(--raised);
+    transition-duration: 90ms, var(--move);
+  }
+  .tilt::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity var(--move) linear;
+    background: radial-gradient(
+      26rem circle at var(--px, 50%) var(--py, 0%),
+      rgb(255 255 255 / calc(0.08 + var(--glint) * 0.5)),
+      transparent 60%
+    );
+    mix-blend-mode: soft-light;
+  }
+  .tilt:hover::after {
+    opacity: 1;
+  }
+
+  .object {
+    transform: translate3d(calc(var(--dx, 0) * 6px), calc(var(--dy, 0) * 4px), 0);
+    transition: transform 500ms var(--settle);
+  }
+
+  dialog {
+    transition:
+      transform 260ms var(--settle),
+      opacity 160ms linear;
+  }
+  @starting-style {
+    dialog[open] {
+      opacity: 0;
+      transform: translate3d(var(--enter-x, 0), var(--enter-y, 0), 0);
     }
+    dialog[open]::backdrop {
+      background: transparent;
+    }
+  }
+  dialog[data-closing] {
+    opacity: 0;
+    transform: translate3d(var(--enter-x, 0), var(--enter-y, 0), 0);
+    transition-duration: 160ms, 140ms;
+  }
+  dialog[data-closing]::backdrop {
+    background: transparent;
+  }
+
+  .page-in {
+    animation: page-in 260ms var(--settle);
+  }
+  .grow-x {
+    transform-origin: left;
+    animation: grow-x 620ms var(--settle) backwards;
+  }
+  .grow-y {
+    transform-origin: bottom;
+    animation: grow-y 620ms var(--settle) backwards;
+  }
+  .drop-in {
+    animation: drop-in 420ms var(--drop) backwards;
+  }
+
+  .dial path {
+    stroke-dasharray: var(--share) 200;
+    animation: dial 900ms var(--settle) backwards;
+  }
+
+  .shimmer {
+    background: linear-gradient(
+        100deg,
+        transparent 30%,
+        rgb(255 255 255 / calc(var(--glint) * 0.55)) 50%,
+        transparent 70%
+      )
+      0 0 / 300% 100% rgb(var(--sunken));
+    box-shadow: inset 1px 1px 2px rgb(var(--shade) / 0.1);
+    animation: shimmer 1.6s linear infinite;
+  }
+}
+
+@keyframes page-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes grow-x {
+  from {
+    transform: scaleX(0);
+  }
+}
+@keyframes grow-y {
+  from {
+    transform: scaleY(0);
+  }
+}
+@keyframes drop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+}
+@keyframes dial {
+  from {
+    stroke-dasharray: 0 200;
+  }
+}
+@keyframes shimmer {
+  from {
+    background-position: 150% 0;
+  }
+  to {
+    background-position: -150% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after,
+  ::backdrop {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .key:hover:not(:disabled) {
+    transform: none;
   }
 }

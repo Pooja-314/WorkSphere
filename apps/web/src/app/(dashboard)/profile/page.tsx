@@ -39,7 +39,7 @@ export default function ProfilePage() {
 
   return (
     <div className="max-w-3xl space-y-6">
-      <PageHeader title="Your profile" />
+      <PageHeader title="Your profile" object="profile" />
 
       <Panel title="Account">
         <form

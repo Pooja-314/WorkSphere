@@ -13,14 +13,14 @@
     "lint": "eslint src tests e2e"
   },
   "dependencies": {
-    "@fontsource-variable/public-sans": "^5.3.1",
-    "@lucasmarkes/hairline": "^0.5.1",
+    "@fontsource-variable/archivo": "^5.3.1",
     "@tanstack/react-query": "^5.66.0",
     "@worksphere/shared-types": "*",
     "lucide-react": "^0.475.0",
     "next": "^16.5.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "three": "^0.188.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -30,6 +30,7 @@
     "@testing-library/user-event": "^14.6.1",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@types/three": "^0.188.0",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
     "jsdom": "^29.1.1",

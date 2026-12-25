@@ -1,6 +1,6 @@
 import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AnalyticsPage from '@/app/(dashboard)/analytics/page';
 import { apiClient, ApiError } from '@/lib/apiClient';
@@ -107,7 +107,11 @@ describe('AnalyticsPage (A01 FastAPI Analytics Integration)', () => {
     expect(screen.getByTestId('analytics-source-badge')).toHaveTextContent(
       'Source: fastapi-analytics',
     );
-    expect(screen.getByText('Alpha Q1 Launch')).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('table', { name: 'Project health' })).getByRole('link', {
+        name: 'Alpha Q1 Launch',
+      }),
+    ).toBeInTheDocument();
     expect(screen.getByText('88/100')).toBeInTheDocument();
   });
 

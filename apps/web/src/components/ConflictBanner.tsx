@@ -24,7 +24,7 @@ export function ConflictBanner({
     <div
       role="alert"
       data-testid="concurrency-conflict-banner"
-      className="flex flex-col gap-3 rounded-lg border border-warn/40 bg-warn-soft p-4 text-warn sm:flex-row sm:items-center sm:justify-between"
+      className="flex flex-col gap-3 rounded-lg shadow-plate bg-warn-soft p-4 text-warn sm:flex-row sm:items-center sm:justify-between"
     >
       <div>
         <h3 className="font-semibold">Someone else changed this task first</h3>

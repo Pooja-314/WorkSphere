@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { PersonToken } from '@/components/PersonToken';
 import { DataTable, Td, Th } from '@/components/ui';
 import { formatDateTime, humanize } from '@/lib/format';
 import type { AuditLogDto } from '@/lib/types';
@@ -53,7 +54,12 @@ export function AuditTable({
             </details>
             <span className="text-xs text-ink-3 sm:hidden">{actorName(log.actorId)}</span>
           </Td>
-          <Td className="max-w-48 truncate align-top max-sm:hidden">{actorName(log.actorId)}</Td>
+          <Td className="max-w-56 align-top max-sm:hidden">
+            <span className="flex items-center gap-2">
+              <PersonToken small name={actorName(log.actorId)} />
+              <span className="truncate">{actorName(log.actorId)}</span>
+            </span>
+          </Td>
           <Td className="whitespace-nowrap align-top text-ink-2">
             {formatDateTime(log.createdAt)}
           </Td>

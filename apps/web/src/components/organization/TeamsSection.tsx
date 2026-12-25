@@ -81,7 +81,7 @@ function TeamMembers({
   const inTeam = new Set(data.members.map((m) => m.userId));
   const available = activeMembers.filter((m) => !inTeam.has(m.userId));
   return (
-    <div className="mt-3 rounded border border-line bg-canvas p-3">
+    <div className="well mt-3 p-3">
       {data.members.length === 0 ? (
         <p className="text-ink-2">Nobody is in this team yet.</p>
       ) : (

@@ -3,12 +3,13 @@
 import React from 'react';
 import Link from 'next/link';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Trash2 } from 'lucide-react';
+import { Bell, Trash2 } from 'lucide-react';
 import { EmptyState, ErrorState, LoadingState } from '@/components/StateViews';
 import { Button, cx, IconButton, PageHeader, Pagination, Panel, Select } from '@/components/ui';
+import { NOTICE_ICONS } from '@/lib/noticeIcons';
 import { apiClient } from '@/lib/apiClient';
 import { useAuth } from '@/lib/authContext';
-import { errorMessage, formatDateTime } from '@/lib/format';
+import { errorMessage, formatDate, formatDateTime } from '@/lib/format';
 import type { NotificationDto, PaginationMeta } from '@/lib/types';
 import { toQuery, useUrlState } from '@/lib/useUrlState';
 
@@ -59,6 +60,7 @@ export default function NotificationsPage() {
     <div className="max-w-4xl space-y-6">
       <PageHeader
         title="Notifications"
+        object="notifications"
         description={data && (unreadCount === 0 ? 'All read' : `${unreadCount} unread`)}
         actions={
           <>
@@ -100,54 +102,64 @@ export default function NotificationsPage() {
           />
         ) : (
           <ul className="divide-y divide-line">
-            {notifications.map((n) => {
+            {notifications.map((n, i) => {
+              const Icon = NOTICE_ICONS[n.type] ?? Bell;
+              const day = formatDate(n.createdAt);
+              const newDay = i === 0 || formatDate(notifications[i - 1]!.createdAt) !== day;
               const taskId = typeof n.metadata?.taskId === 'string' ? n.metadata.taskId : null;
               return (
-                <li key={n.id} className="flex items-start gap-3 py-3 pl-4 pr-2">
-                  <span
-                    aria-hidden="true"
-                    className={cx(
-                      'mt-1.5 h-2 w-2 shrink-0 rounded-full',
-                      n.readAt ? 'bg-transparent' : 'bg-accent',
-                    )}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <h2 className={n.readAt ? 'text-ink-2' : 'font-semibold'}>
-                      {!n.readAt && <span className="sr-only">Unread: </span>}
-                      {n.title}
-                    </h2>
-                    <p className="break-words text-ink-2">{n.body}</p>
-                    <p className="mt-0.5 text-xs text-ink-3">{formatDateTime(n.createdAt)}</p>
-                    <div className="mt-1 flex gap-4">
-                      {taskId && (
-                        <Link
-                          href={`/tasks?task=${taskId}`}
-                          onClick={() => !n.readAt && markRead.mutate(n.id)}
-                          className="rounded-sm py-1 font-medium text-accent hover:underline"
-                        >
-                          Open task
-                        </Link>
+                <li key={n.id}>
+                  {newDay && (
+                    <p className="bg-sunken px-4 py-1.5 text-xs font-medium text-ink-2">{day}</p>
+                  )}
+                  <div className="flex items-start gap-3.5 py-3 pl-4 pr-2">
+                    <span
+                      aria-hidden="true"
+                      className={cx(
+                        'flex h-9 w-9 shrink-0 items-center justify-center rounded',
+                        n.readAt ? 'well text-ink-3' : 'key text-accent',
                       )}
-                      {!n.readAt && (
-                        <button
-                          type="button"
-                          disabled={markRead.isPending}
-                          onClick={() => markRead.mutate(n.id)}
-                          className="rounded-sm py-1 font-medium text-accent hover:underline"
-                        >
-                          Mark read
-                        </button>
-                      )}
+                    >
+                      <Icon className="h-4 w-4" strokeWidth={1.75} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <h2 className={n.readAt ? 'text-ink-2' : 'font-semibold'}>
+                        {!n.readAt && <span className="sr-only">Unread: </span>}
+                        {n.title}
+                      </h2>
+                      <p className="break-words text-ink-2">{n.body}</p>
+                      <p className="mt-0.5 text-xs text-ink-3">{formatDateTime(n.createdAt)}</p>
+                      <div className="mt-1 flex gap-4">
+                        {taskId && (
+                          <Link
+                            href={`/tasks?task=${taskId}`}
+                            onClick={() => !n.readAt && markRead.mutate(n.id)}
+                            className="rounded-sm py-1 font-medium text-accent hover:underline"
+                          >
+                            Open task
+                          </Link>
+                        )}
+                        {!n.readAt && (
+                          <button
+                            type="button"
+                            disabled={markRead.isPending}
+                            onClick={() => markRead.mutate(n.id)}
+                            className="rounded-sm py-1 font-medium text-accent hover:underline"
+                          >
+                            Mark read
+                          </button>
+                        )}
+                      </div>
                     </div>
+                    <IconButton
+                      label={`Delete notification: ${n.title}`}
+                      danger
+                      disabled={remove.isPending}
+                      onClick={() => remove.mutate(n.id)}
+                    >
+                      <Trash2 className="h-4 w-4" aria-hidden={true} />
+                    </IconButton>
                   </div>
-                  <IconButton
-                    label={`Delete notification: ${n.title}`}
-                    danger
-                    disabled={remove.isPending}
-                    onClick={() => remove.mutate(n.id)}
-                  >
-                    <Trash2 className="h-4 w-4" aria-hidden={true} />
-                  </IconButton>
                 </li>
               );
             })}

@@ -166,6 +166,7 @@ export function CreateOrganizationForm() {
   return (
     <div className="max-w-xl space-y-6">
       <PageHeader
+        object="empty"
         title="Create organization"
         description={
           organizations.length === 0

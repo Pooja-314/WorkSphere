@@ -3,7 +3,7 @@
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowUp, Plus } from 'lucide-react';
+import { ArrowDown, ArrowUp, ListChecks, Plus, SquareKanban } from 'lucide-react';
 import { z } from 'zod';
 import { ConflictBanner } from '@/components/ConflictBanner';
 import {
@@ -13,10 +13,12 @@ import {
   LoadingState,
   StatusBadge,
 } from '@/components/StateViews';
+import { LaneBoard } from '@/components/board/LaneBoard';
 import { TaskDetailPanel } from '@/components/TaskDetailPanel';
 import { DueDate } from '@/components/TaskRow';
 import {
   Button,
+  cx,
   DataTable,
   Input,
   PageHeader,
@@ -24,9 +26,11 @@ import {
   Panel,
   SearchInput,
   Select,
+  STATUS_COLORS,
   Td,
   Th,
 } from '@/components/ui';
+import { PersonToken } from '@/components/PersonToken';
 import { apiClient, isConcurrencyConflict } from '@/lib/apiClient';
 import { useAuth } from '@/lib/authContext';
 import { errorMessage, humanize } from '@/lib/format';
@@ -50,6 +54,8 @@ import {
 import { toQuery, useUrlState } from '@/lib/useUrlState';
 
 const PAGE_SIZE = 25;
+/** The most the API returns at once. Lanes have no pages, so they say when there is more. */
+const BOARD_SIZE = 100;
 
 const createTaskSchema = z.object({
   title: z.string().trim().min(1, 'Task title is required').max(200),
@@ -174,9 +180,11 @@ function TasksPageContent() {
   const order = url.get('order') === 'desc' ? 'desc' : 'asc';
   const createInProject = newProjectId || projectFilter || projects[0]?.id || '';
 
+  const asBoard = url.get('view') === 'board';
+
   const listQuery = toQuery({
-    limit: PAGE_SIZE,
-    offset: url.offset || undefined,
+    limit: asBoard ? BOARD_SIZE : PAGE_SIZE,
+    offset: asBoard ? undefined : url.offset || undefined,
     status: statusFilter === 'ALL' ? undefined : statusFilter,
     projectId: projectFilter,
     priority: url.get('priority'),
@@ -305,7 +313,37 @@ function TasksPageContent() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="Tasks" />
+      <PageHeader
+        title="Tasks"
+        object="tasks"
+        actions={
+          <div role="group" aria-label="View" className="well flex gap-1 p-1 pb-1.5">
+            {(
+              [
+                ['', 'List', ListChecks],
+                ['board', 'Board', SquareKanban],
+              ] as const
+            ).map(([view, label, Icon]) => {
+              const current = (view === 'board') === asBoard;
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  aria-pressed={current}
+                  onClick={() => url.set({ view })}
+                  className={cx(
+                    'inline-flex h-8 items-center gap-2 rounded px-3 text-sm font-medium',
+                    current ? 'key text-ink' : 'text-ink-2 transition-colors hover:text-ink',
+                  )}
+                >
+                  <Icon className="h-4 w-4" strokeWidth={1.75} aria-hidden={true} />
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        }
+      />
 
       {conflict && (
         <ConflictBanner
@@ -477,6 +515,31 @@ function TasksPageContent() {
               }
             />
           )
+        ) : asBoard ? (
+          <div className={isPlaceholderData ? 'opacity-60' : undefined}>
+            {tasksRes!.pagination.total > tasks.length && (
+              <p role="status" className="px-4 pt-3 text-ink-2">
+                Showing the first {tasks.length} of {tasksRes!.pagination.total} tasks. Use the
+                filters to narrow them down.
+              </p>
+            )}
+            <LaneBoard
+              tasks={tasks}
+              canMove={canEditTasks}
+              projectName={(id) => projectNames.get(id)}
+              personName={nameOf}
+              moving={
+                updateStatusMutation.isPending
+                  ? {
+                      id: updateStatusMutation.variables.task.id,
+                      status: updateStatusMutation.variables.status,
+                    }
+                  : null
+              }
+              onOpen={openTask}
+              onMove={(task, status) => updateStatusMutation.mutate({ task, status })}
+            />
+          </div>
         ) : (
           <div className={isPlaceholderData ? 'opacity-60' : undefined}>
             <DataTable
@@ -492,7 +555,7 @@ function TasksPageContent() {
               }
             >
               {tasks.map((task) => (
-                <tr key={task.id} className="hover:bg-sunken/50">
+                <tr key={task.id} className="transition-colors hover:bg-sunken">
                   <Td className="w-full max-w-0">
                     <button
                       type="button"
@@ -511,24 +574,33 @@ function TasksPageContent() {
                   </Td>
                   <Td>
                     {canEditTasks ? (
-                      <Select
-                        aria-label={`Status for ${task.title}`}
-                        value={task.status}
-                        disabled={updateStatusMutation.isPending}
-                        onChange={(e) =>
-                          updateStatusMutation.mutate({
-                            task,
-                            status: e.target.value as TaskStatus,
-                          })
-                        }
-                        className="w-28"
-                      >
-                        {TASK_STATUSES.map((s) => (
-                          <option key={s} value={s}>
-                            {humanize(s)}
-                          </option>
-                        ))}
-                      </Select>
+                      <span className="flex items-center gap-2">
+                        <span
+                          aria-hidden="true"
+                          className={cx(
+                            'tile h-4 w-5 shrink-0 rounded-[4px] max-sm:hidden',
+                            STATUS_COLORS[task.status],
+                          )}
+                        />
+                        <Select
+                          aria-label={`Status for ${task.title}`}
+                          value={task.status}
+                          disabled={updateStatusMutation.isPending}
+                          onChange={(e) =>
+                            updateStatusMutation.mutate({
+                              task,
+                              status: e.target.value as TaskStatus,
+                            })
+                          }
+                          className="w-28"
+                        >
+                          {TASK_STATUSES.map((s) => (
+                            <option key={s} value={s}>
+                              {humanize(s)}
+                            </option>
+                          ))}
+                        </Select>
+                      </span>
                     ) : (
                       <StatusBadge value={task.status} />
                     )}
@@ -536,8 +608,15 @@ function TasksPageContent() {
                   <Td className="max-md:hidden">
                     <StatusBadge value={task.priority} />
                   </Td>
-                  <Td className="max-w-40 truncate text-ink-2 max-lg:hidden">
-                    {task.assigneeId ? nameOf(task.assigneeId) : 'Unassigned'}
+                  <Td className="max-w-44 text-ink-2 max-lg:hidden">
+                    {task.assigneeId ? (
+                      <span className="flex items-center gap-2">
+                        <PersonToken small name={nameOf(task.assigneeId)} />
+                        <span className="truncate">{nameOf(task.assigneeId)}</span>
+                      </span>
+                    ) : (
+                      <span className="text-ink-3">Unassigned</span>
+                    )}
                   </Td>
                   <Td className="max-sm:hidden">
                     <DueDate task={task} />
@@ -547,7 +626,7 @@ function TasksPageContent() {
             </DataTable>
           </div>
         )}
-        {tasksRes?.pagination && (
+        {tasksRes?.pagination && !asBoard && (
           <Pagination {...tasksRes.pagination} onChange={url.setOffset} noun="Task" />
         )}
       </Panel>

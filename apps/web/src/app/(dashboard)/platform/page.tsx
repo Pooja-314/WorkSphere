@@ -43,6 +43,7 @@ export default function PlatformAdminPage() {
     <div className="space-y-6">
       <PageHeader
         title="Platform admin"
+        object="platform"
         description="Sign-ins and account events across WorkSphere. Nothing from inside an organization is shown here."
       />
       <Panel aria-label="Platform audit log" flush>

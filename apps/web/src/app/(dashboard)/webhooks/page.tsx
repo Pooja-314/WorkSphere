@@ -4,6 +4,8 @@ import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { z } from 'zod';
+import { RunStrip } from '@/components/RunStrip';
+import { Switch } from '@/components/Switch';
 import {
   EmptyState,
   ErrorState,
@@ -145,7 +147,7 @@ function SecretNotice({ secret, onDismiss }: { secret: string; onDismiss: () => 
     <div
       role="alert"
       data-testid="one-time-secret-banner"
-      className="rounded-lg border border-warn/40 bg-warn-soft p-4"
+      className="rounded-lg bg-warn-soft shadow-plate p-4"
     >
       <h2 className="font-semibold text-warn">Copy this signing secret now</h2>
       <p className="mt-1 max-w-prose">
@@ -227,41 +229,55 @@ function Deliveries({
           description="Requests show here once a matching event happens."
         />
       ) : (
-        <ul className="divide-y divide-line">
-          {items.map((d) => {
-            const attempts = d.attempts ?? d.attemptCount;
-            const httpStatus = d.httpStatus ?? d.httpStatusCode;
-            return (
-              <li key={d.id} className="px-4 py-2.5">
-                <div className="flex items-center justify-between gap-3">
-                  <span className="truncate font-medium">
-                    {humanize(d.eventType ?? d.eventName)}
-                  </span>
-                  <StatusBadge value={d.status} />
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <p className="text-xs text-ink-3">
-                    {formatDateTime(d.createdAt)}, {attempts} {attempts === 1 ? 'try' : 'tries'}
-                    {httpStatus ? `, HTTP ${httpStatus}` : ''}
-                  </p>
-                  {canWrite && (d.status === 'FAILED' || d.status === 'DEAD_LETTER') && (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={replay.isPending}
-                      onClick={() => replay.mutate(d.id)}
-                    >
-                      Send again
-                    </Button>
+        <>
+          <RunStrip
+            results={items.map((d) => ({
+              id: d.id,
+              ok:
+                d.status === 'DELIVERED'
+                  ? true
+                  : d.status === 'FAILED' || d.status === 'DEAD_LETTER'
+                    ? false
+                    : null,
+              label: `${humanize(d.eventType ?? d.eventName)}, ${formatDateTime(d.createdAt)}`,
+            }))}
+          />
+          <ul className="divide-y divide-line">
+            {items.map((d) => {
+              const attempts = d.attempts ?? d.attemptCount;
+              const httpStatus = d.httpStatus ?? d.httpStatusCode;
+              return (
+                <li key={d.id} className="px-4 py-2.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="truncate font-medium">
+                      {humanize(d.eventType ?? d.eventName)}
+                    </span>
+                    <StatusBadge value={d.status} />
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-xs text-ink-3">
+                      {formatDateTime(d.createdAt)}, {attempts} {attempts === 1 ? 'try' : 'tries'}
+                      {httpStatus ? `, HTTP ${httpStatus}` : ''}
+                    </p>
+                    {canWrite && (d.status === 'FAILED' || d.status === 'DEAD_LETTER') && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={replay.isPending}
+                        onClick={() => replay.mutate(d.id)}
+                      >
+                        Send again
+                      </Button>
+                    )}
+                  </div>
+                  {d.lastError && d.status !== 'DELIVERED' && (
+                    <p className="mt-1 break-words text-xs text-bad">{d.lastError}</p>
                   )}
-                </div>
-                {d.lastError && d.status !== 'DELIVERED' && (
-                  <p className="mt-1 break-words text-xs text-bad">{d.lastError}</p>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
       {data && <Pagination {...data} onChange={setOffset} noun="Delivery" />}
     </Panel>
@@ -329,6 +345,7 @@ export default function WebhooksPage() {
     <div className="space-y-6">
       <PageHeader
         title="Webhooks"
+        object="webhooks"
         description="Tell another system when something happens here. Every request is signed, and failed ones are tried again."
         actions={!canWrite && <span className="text-ink-2">Read only</span>}
       />
@@ -371,21 +388,19 @@ export default function WebhooksPage() {
                           {ep.subscribedEvents.map(humanize).join(', ')}
                         </span>
                       </button>
-                      <span className={ep.isActive ? 'text-ok' : 'text-ink-3'}>
-                        {ep.isActive ? 'On' : 'Off'}
-                      </span>
+                      {canWrite ? (
+                        <Switch
+                          on={ep.isActive}
+                          label={`Turn ${ep.isActive ? 'off' : 'on'} ${ep.name}`}
+                          disabled={toggle.isPending}
+                          onClick={() => toggle.mutate(ep)}
+                        />
+                      ) : (
+                        <span className="text-ink-2">{ep.isActive ? 'On' : 'Off'}</span>
+                      )}
                     </div>
                     {canWrite && (
                       <div className="mt-2 flex flex-wrap gap-2">
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          aria-label={`Turn ${ep.isActive ? 'off' : 'on'} ${ep.name}`}
-                          disabled={toggle.isPending}
-                          onClick={() => toggle.mutate(ep)}
-                        >
-                          Turn {ep.isActive ? 'off' : 'on'}
-                        </Button>
                         <ConfirmButton
                           variant="secondary"
                           aria-label={`Rotate secret for ${ep.name}`}

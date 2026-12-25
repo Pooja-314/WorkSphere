@@ -18,7 +18,7 @@ export default function OrganizationPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="People and teams" />
+      <PageHeader title="People and teams" object="organization" />
       {orgId ? (
         <>
           <MembersSection orgId={orgId} isOwner={isOwner} />

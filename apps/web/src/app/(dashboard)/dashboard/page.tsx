@@ -3,14 +3,18 @@
 import React from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
-import { Plus } from 'lucide-react';
+import { Bell, Plus } from 'lucide-react';
 import type { AnalyticsOverviewResponse } from '@/app/(dashboard)/analytics/page';
+import { LANE_ORDER, TaskBoard } from '@/components/board/TaskBoard';
+import { IsoStack } from '@/components/IsoStack';
 import { EmptyState, ErrorState, LoadingState, StatusBadge } from '@/components/StateViews';
 import { TaskRow } from '@/components/TaskRow';
-import { buttonClass, cx, PageHeader, Panel, StatusRail } from '@/components/ui';
+import { buttonClass, cx, PageHeader, Panel } from '@/components/ui';
 import { apiClient } from '@/lib/apiClient';
 import { useAuth } from '@/lib/authContext';
-import { errorMessage, formatDateTime } from '@/lib/format';
+import { NOTICE_ICONS } from '@/lib/noticeIcons';
+import { projectParts } from '@/lib/projectParts';
+import { describeDue, errorMessage, formatDateTime } from '@/lib/format';
 import { useProjectOptions } from '@/lib/queries';
 import type { NotificationDto, TaskDto } from '@/lib/types';
 import { toQuery } from '@/lib/useUrlState';
@@ -33,24 +37,31 @@ function Figure({
   href,
   label,
   value,
+  note,
   tone,
 }: {
   href: string;
   label: string;
   value: number | undefined;
+  note?: string;
   tone?: 'bad';
 }) {
   return (
-    <Link href={href} className="group bg-surface px-4 py-3 -outline-offset-2 hover:bg-canvas">
-      <span className="block text-ink-2 group-hover:underline">{label}</span>
+    <Link
+      href={href}
+      className="group relative block px-5 py-4 -outline-offset-2 transition-colors duration-150 hover:bg-sunken active:shadow-well"
+    >
+      <span className="font-medium text-ink-2 group-hover:underline">{label}</span>
       <span
+        style={{ fontStretch: '112%' }}
         className={cx(
-          'mt-0.5 block text-2xl font-semibold',
+          'mt-0.5 block text-2xl font-semibold sm:text-3xl',
           tone === 'bad' && value ? 'text-bad' : 'text-ink',
         )}
       >
         {value ?? '–'}
       </span>
+      <span className="mt-1 block truncate text-xs text-ink-3">{note ?? '\u00a0'}</span>
     </Link>
   );
 }
@@ -63,7 +74,8 @@ export default function DashboardPage() {
   const userId = user?.id ?? '';
   const { names: projectNames } = useProjectOptions(orgId);
 
-  const open = useTaskPage(orgId, { state: 'open', limit: 1 });
+  const open = useTaskPage(orgId, { state: 'open', limit: 100 });
+  const done = useTaskPage(orgId, { status: 'DONE', limit: 24, sort: 'updatedAt', order: 'desc' });
   const overdue = useTaskPage(orgId, { state: 'overdue', limit: 6 });
   const blocked = useTaskPage(orgId, { status: 'BLOCKED', limit: 1 });
   const mine = useTaskPage(orgId, { state: 'open', assigneeId: userId, limit: 8 });
@@ -112,7 +124,26 @@ export default function DashboardPage() {
     .filter((entry) => entry.projectStatus === 'ACTIVE' && entry.health.total_tasks > 0)
     .sort((a, b) => a.health.health_score - b.health.health_score)
     .slice(0, 6);
-  const listError = open.error ?? overdue.error ?? blocked.error ?? mine.error;
+  const listError = open.error ?? done.error ?? overdue.error ?? blocked.error ?? mine.error;
+
+  // Exact while every open task is loaded. Beyond that the analytics service has the split.
+  const openTasks = open.data?.tasks ?? [];
+  const allLoaded = open.data && open.data.pagination.total <= openTasks.length;
+  const breakdown = analytics.data?.deliverySummary?.status_breakdown;
+  const counts = Object.fromEntries(
+    LANE_ORDER.map((status) => {
+      if (status === 'DONE') return [status, done.data?.pagination.total];
+      if (allLoaded) return [status, openTasks.filter((t) => t.status === status).length];
+      return [status, breakdown?.[status] ?? (breakdown ? 0 : undefined)];
+    }),
+  );
+  const noteFor = (page: typeof mine, none: string) => {
+    if (!page.data) return undefined;
+    const next = page.data.tasks.find((t) => t.dueDate);
+    return next ? `First: ${describeDue(next.dueDate!, false).text.toLowerCase()}` : none;
+  };
+  const totalTasks =
+    open.data && done.data && open.data.pagination.total + done.data.pagination.total;
 
   return (
     <div className="space-y-6">
@@ -125,47 +156,52 @@ export default function DashboardPage() {
         <ErrorState
           title="Some figures could not be loaded"
           message={errorMessage(listError, 'Try again in a moment.')}
-          onRetry={() => void Promise.all([open, overdue, blocked, mine].map((q) => q.refetch()))}
+          onRetry={() =>
+            void Promise.all([open, done, overdue, blocked, mine].map((q) => q.refetch()))
+          }
         />
       )}
 
-      <Panel aria-label="Work in progress" flush>
-        <div className="grid grid-cols-2 gap-px overflow-hidden rounded-t-lg border-b border-line bg-line lg:grid-cols-4">
-          <Figure href="/tasks?state=open" label="Open" value={open.data?.pagination.total} />
+      <section aria-label="Work in progress" className="space-y-5">
+        {open.isPending || done.isPending ? (
+          <div className="md:h-[clamp(13rem,22.5vw,21rem)]">
+            <LoadingState label="Loading the board..." rows={5} />
+          </div>
+        ) : open.data && done.data ? (
+          <TaskBoard
+            tasks={[...openTasks, ...done.data.tasks]}
+            counts={counts}
+            projectName={(id) => projectNames.get(id)}
+          />
+        ) : null}
+        <div className="plate grid grid-cols-2 overflow-hidden lg:grid-cols-4 [&>*]:shadow-[inset_-1px_0_0_rgb(var(--shade)/0.12),inset_0_-1px_0_rgb(var(--shade)/0.12)]">
+          <Figure
+            href="/tasks?state=open"
+            label="Open"
+            value={open.data?.pagination.total}
+            note={totalTasks === undefined ? undefined : `of ${totalTasks} in total`}
+          />
           <Figure
             href="/tasks?state=overdue"
             label="Overdue"
             value={overdue.data?.pagination.total}
+            note={noteFor(overdue, 'Everything is within its date')}
             tone="bad"
           />
           <Figure
             href="/tasks?status=BLOCKED"
             label="Blocked"
             value={blocked.data?.pagination.total}
+            note={blocked.data && (blocked.data.tasks[0]?.title ?? 'Nothing is stuck')}
           />
           <Figure
             href={`/tasks?state=open&assignee=${userId}`}
             label="Assigned to you"
             value={mine.data?.pagination.total}
+            note={noteFor(mine, 'No dates to watch')}
           />
         </div>
-        <div className="p-4">
-          {analytics.isPending ? (
-            <LoadingState label="Loading task status..." rows={1} />
-          ) : analytics.data ? (
-            <StatusRail
-              legend
-              label="All tasks by status"
-              counts={analytics.data.deliverySummary.status_breakdown}
-            />
-          ) : (
-            <p className="text-ink-2">
-              The status breakdown is not available right now. Everything else on this page is up to
-              date.
-            </p>
-          )}
-        </div>
-      </Panel>
+      </section>
 
       <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <Panel
@@ -247,16 +283,19 @@ export default function DashboardPage() {
                 <li key={projectId}>
                   <Link
                     href={`/tasks?project=${projectId}`}
-                    className="block px-4 py-3 hover:bg-sunken/60"
+                    className="group flex items-center gap-4 px-4 py-2 transition-colors hover:bg-sunken"
                   >
-                    <span className="flex items-center justify-between gap-3">
-                      <span className="truncate font-medium">{projectName}</span>
-                      <StatusBadge value={h.risk_level.toUpperCase()} />
-                    </span>
-                    <span className="mt-1 block text-xs text-ink-2">
-                      {h.completed_tasks} of {h.total_tasks} done
-                      {h.overdue_tasks > 0 && `, ${h.overdue_tasks} overdue`}
-                      {h.blocked_tasks > 0 && `, ${h.blocked_tasks} blocked`}
+                    <IsoStack parts={projectParts(h)} height={26} size={34} />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center justify-between gap-3">
+                        <span className="truncate font-medium">{projectName}</span>
+                        <StatusBadge value={h.risk_level.toUpperCase()} />
+                      </span>
+                      <span className="mt-0.5 block text-xs text-ink-2">
+                        {h.completed_tasks} of {h.total_tasks} done
+                        {h.overdue_tasks > 0 && `, ${h.overdue_tasks} overdue`}
+                        {h.blocked_tasks > 0 && `, ${h.blocked_tasks} blocked`}
+                      </span>
                     </span>
                   </Link>
                 </li>
@@ -278,12 +317,25 @@ export default function DashboardPage() {
             <LoadingState label="Loading notifications..." />
           ) : recent.data?.notifications.length ? (
             <ul className="divide-y divide-line">
-              {recent.data.notifications.map((n) => (
-                <li key={n.id} className="px-4 py-2.5">
-                  <p className={n.readAt ? 'text-ink-2' : 'font-medium'}>{n.body}</p>
-                  <p className="text-xs text-ink-3">{formatDateTime(n.createdAt)}</p>
-                </li>
-              ))}
+              {recent.data.notifications.map((n) => {
+                const Icon = NOTICE_ICONS[n.type] ?? Bell;
+                return (
+                  <li key={n.id} className="flex gap-3 px-4 py-2.5">
+                    <Icon
+                      className={cx(
+                        'mt-0.5 h-4 w-4 shrink-0',
+                        n.readAt ? 'text-ink-3' : 'text-accent',
+                      )}
+                      strokeWidth={1.75}
+                      aria-hidden={true}
+                    />
+                    <div className="min-w-0">
+                      <p className={n.readAt ? 'text-ink-2' : 'font-medium'}>{n.body}</p>
+                      <p className="text-xs text-ink-3">{formatDateTime(n.createdAt)}</p>
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           ) : (
             <EmptyState

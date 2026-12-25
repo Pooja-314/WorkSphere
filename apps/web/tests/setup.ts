@@ -14,6 +14,8 @@ HTMLDialogElement.prototype.close ??= function close(this: HTMLDialogElement) {
 HTMLElement.prototype.showPopover ??= function showPopover(this: HTMLElement) {
   this.removeAttribute('popover');
 };
+// jsdom has no layout, so nothing is ever under the pointer
+Document.prototype.elementsFromPoint ??= () => [];
 
 afterEach(() => {
   cleanup();

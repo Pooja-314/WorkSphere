@@ -5,6 +5,9 @@ import Link from 'next/link';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Trash2 } from 'lucide-react';
 import { z } from 'zod';
+import type { AnalyticsOverviewResponse } from '@/app/(dashboard)/analytics/page';
+import { IsoStack } from '@/components/IsoStack';
+import { MilestoneTrack } from '@/components/MilestoneTrack';
 import {
   EmptyState,
   ErrorState,
@@ -31,6 +34,7 @@ import {
 import { apiClient } from '@/lib/apiClient';
 import { useAuth } from '@/lib/authContext';
 import { errorMessage, formatDate, fromDateInput, humanize } from '@/lib/format';
+import { projectParts } from '@/lib/projectParts';
 import { getAll } from '@/lib/queries';
 import { canWriteProjects } from '@/lib/rbac';
 import { toast } from '@/lib/toast';
@@ -107,7 +111,7 @@ function ProjectDialog({
   const title = project ? 'Edit project' : 'New project';
   return (
     <Dialog label={title} onClose={onClose} dismissOnBackdrop={false}>
-      <DialogHeader title={title} onClose={onClose} />
+      <DialogHeader title={title} />
       <form
         noValidate
         className="space-y-4 p-4"
@@ -248,52 +252,55 @@ function Milestones({
           No milestones yet. Use them for dates the whole project works towards.
         </p>
       ) : (
-        <ul className="divide-y divide-line">
-          {milestones.map((m) => (
-            <li key={m.id} className="flex items-center gap-3 py-1.5 pl-4 pr-2">
-              <div className="min-w-0 flex-1">
-                <p className="truncate font-medium">{m.title}</p>
-                {m.description && <p className="break-words text-ink-2">{m.description}</p>}
-                <p className="text-xs text-ink-3">
-                  {m.dueDate ? `Due ${formatDate(m.dueDate)}` : 'No date'}
-                </p>
-              </div>
-              {canWrite ? (
-                <>
-                  <Select
-                    aria-label={`Status for milestone ${m.title}`}
-                    value={m.status}
-                    disabled={setStatus.isPending}
-                    onChange={(e) =>
-                      setStatus.mutate({
-                        id: m.id,
-                        status: e.target.value as MilestoneDto['status'],
-                      })
-                    }
-                  >
-                    {(['OPEN', 'COMPLETED', 'ARCHIVED'] as const).map((s) => (
-                      <option key={s} value={s}>
-                        {humanize(s)}
-                      </option>
-                    ))}
-                  </Select>
-                  <ConfirmButton
-                    iconLabel={`Delete milestone ${m.title}`}
-                    title="Delete this milestone?"
-                    message={`“${m.title}” will be deleted. A milestone that still has tasks cannot be deleted.`}
-                    confirmLabel="Delete milestone"
-                    disabled={remove.isPending}
-                    onConfirm={() => remove.mutate(m.id)}
-                  >
-                    <Trash2 className="h-4 w-4" aria-hidden={true} />
-                  </ConfirmButton>
-                </>
-              ) : (
-                <StatusBadge value={m.status} />
-              )}
-            </li>
-          ))}
-        </ul>
+        <>
+          <MilestoneTrack milestones={milestones} />
+          <ul className="divide-y divide-line border-t border-line">
+            {milestones.map((m) => (
+              <li key={m.id} className="flex items-center gap-3 py-1.5 pl-4 pr-2">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-medium">{m.title}</p>
+                  {m.description && <p className="break-words text-ink-2">{m.description}</p>}
+                  <p className="text-xs text-ink-3">
+                    {m.dueDate ? `Due ${formatDate(m.dueDate)}` : 'No date'}
+                  </p>
+                </div>
+                {canWrite ? (
+                  <>
+                    <Select
+                      aria-label={`Status for milestone ${m.title}`}
+                      value={m.status}
+                      disabled={setStatus.isPending}
+                      onChange={(e) =>
+                        setStatus.mutate({
+                          id: m.id,
+                          status: e.target.value as MilestoneDto['status'],
+                        })
+                      }
+                    >
+                      {(['OPEN', 'COMPLETED', 'ARCHIVED'] as const).map((s) => (
+                        <option key={s} value={s}>
+                          {humanize(s)}
+                        </option>
+                      ))}
+                    </Select>
+                    <ConfirmButton
+                      iconLabel={`Delete milestone ${m.title}`}
+                      title="Delete this milestone?"
+                      message={`“${m.title}” will be deleted. A milestone that still has tasks cannot be deleted.`}
+                      confirmLabel="Delete milestone"
+                      disabled={remove.isPending}
+                      onConfirm={() => remove.mutate(m.id)}
+                    >
+                      <Trash2 className="h-4 w-4" aria-hidden={true} />
+                    </ConfirmButton>
+                  </>
+                ) : (
+                  <StatusBadge value={m.status} />
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
       )}
       {canWrite && (
         <form
@@ -362,6 +369,17 @@ export default function ProjectsPage() {
     enabled: Boolean(orgId),
     placeholderData: keepPreviousData,
   });
+  // The same figures the Analytics page uses. Without them the cards simply have no stack.
+  const analytics = useQuery({
+    queryKey: ['analytics-overview', orgId],
+    queryFn: () =>
+      apiClient.get<AnalyticsOverviewResponse>(`/organizations/${orgId}/analytics/overview`),
+    enabled: Boolean(orgId),
+    retry: false,
+  });
+  const healthOf = (id: string) =>
+    analytics.data?.projectHealth?.find((entry) => entry.projectId === id)?.health;
+
   const projects = data?.projects ?? [];
   const selected = projects.find((p) => p.id === url.get('project')) ?? projects[0];
 
@@ -382,6 +400,8 @@ export default function ProjectsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Projects"
+        object="projects"
+        description="Each stack shows how much of a project is finished, open and blocked."
         actions={
           canWrite && (
             <Button onClick={() => setDialog('new')}>
@@ -445,9 +465,10 @@ export default function ProjectsPage() {
                 />
               )
             ) : (
-              <ul className="divide-y divide-line">
+              <ul className="grid grid-cols-1 gap-3 p-3">
                 {projects.map((project) => {
                   const isSelected = project.id === selected?.id;
+                  const health = healthOf(project.id);
                   return (
                     <li key={project.id}>
                       <button
@@ -455,12 +476,29 @@ export default function ProjectsPage() {
                         aria-pressed={isSelected}
                         onClick={() => url.set({ project: project.id, offset: url.get('offset') })}
                         className={cx(
-                          'flex w-full items-center justify-between gap-3 px-4 py-3 text-left -outline-offset-2',
-                          isSelected ? 'bg-accent-soft' : 'hover:bg-sunken/60',
+                          'plate tilt group flex min-h-[5.5rem] w-full items-center gap-4 py-2 pl-4 pr-4 text-left',
+                          isSelected &&
+                            'bg-accent-soft outline outline-2 -outline-offset-1 outline-accent',
                         )}
                       >
-                        <span className="min-w-0 truncate font-medium">{project.name}</span>
-                        <StatusBadge value={project.status} />
+                        {health && <IsoStack parts={projectParts(health)} height={38} size={42} />}
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center justify-between gap-3">
+                            <span className="min-w-0 truncate text-base font-semibold">
+                              {project.name}
+                            </span>
+                            <StatusBadge value={project.status} />
+                          </span>
+                          {health && (
+                            <span className="mt-0.5 block truncate text-xs text-ink-2">
+                              {health.total_tasks === 0
+                                ? 'No tasks yet'
+                                : `${health.completed_tasks} of ${health.total_tasks} done`}
+                              {health.overdue_tasks > 0 && `, ${health.overdue_tasks} overdue`}
+                              {health.blocked_tasks > 0 && `, ${health.blocked_tasks} blocked`}
+                            </span>
+                          )}
+                        </span>
                       </button>
                     </li>
                   );
@@ -509,9 +547,38 @@ export default function ProjectsPage() {
                   </div>
                 }
               >
-                <p className="max-w-prose whitespace-pre-wrap break-words text-ink-2">
-                  {selected.description || 'No description'}
-                </p>
+                <div className="group flex flex-wrap items-center gap-x-8 gap-y-4">
+                  {healthOf(selected.id) && (
+                    <IsoStack
+                      parts={projectParts(healthOf(selected.id)!)}
+                      height={92}
+                      size={92}
+                      className="mx-3"
+                    />
+                  )}
+                  <div className="min-w-0 flex-1 basis-60">
+                    {healthOf(selected.id) && (
+                      <dl className="mb-4 grid grid-cols-3 gap-3">
+                        {projectParts(healthOf(selected.id)!).map((part) => (
+                          <div key={part.label}>
+                            <dt className="flex items-center gap-1.5 text-xs text-ink-2">
+                              <span
+                                aria-hidden="true"
+                                className="tile h-2.5 w-3 rounded-[2px]"
+                                style={{ '--enamel': `var(${part.color})` } as React.CSSProperties}
+                              />
+                              {part.label}
+                            </dt>
+                            <dd className="text-xl font-semibold">{part.count}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    )}
+                    <p className="max-w-prose whitespace-pre-wrap break-words text-ink-2">
+                      {selected.description || 'No description'}
+                    </p>
+                  </div>
+                </div>
                 <p className="mt-3 text-xs text-ink-3">
                   Created {formatDate(selected.createdAt)}, last changed{' '}
                   {formatDate(selected.updatedAt)}

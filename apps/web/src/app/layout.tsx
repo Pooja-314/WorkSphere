@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import React from 'react';
-import '@fontsource-variable/public-sans/index.css';
+import '@fontsource-variable/archivo/wdth.css';
 import { AppProviders } from '@/components/AppProviders';
 import { THEME_STORAGE_KEY } from '@/lib/theme';
 import './globals.css';

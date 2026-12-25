@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { PersonToken } from '@/components/PersonToken';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ORGANIZATION_ROLES, type OrganizationRole } from '@worksphere/shared-types';
 import { EmptyState, ErrorState, LoadingState } from '@/components/StateViews';
@@ -102,16 +103,21 @@ export function MembersSection({ orgId, isOwner }: { orgId: string; isOwner: boo
                 className="max-sm:grid max-sm:grid-cols-[minmax(0,1fr)_auto] max-sm:items-center"
               >
                 <Td className="w-full sm:max-w-0 max-sm:col-span-2 max-sm:pb-0">
-                  <p className="truncate font-medium">
-                    {member.fullName}
-                    {user?.id === member.userId && (
-                      <span className="font-normal text-ink-3"> (you)</span>
-                    )}
-                    {!member.isActive && (
-                      <span className="font-normal text-ink-3"> (deactivated)</span>
-                    )}
-                  </p>
-                  <p className="truncate text-xs text-ink-3">{member.email}</p>
+                  <div className="flex items-center gap-3">
+                    <PersonToken name={member.fullName} />
+                    <div className="min-w-0">
+                      <p className="truncate font-medium">
+                        {member.fullName}
+                        {user?.id === member.userId && (
+                          <span className="font-normal text-ink-3"> (you)</span>
+                        )}
+                        {!member.isActive && (
+                          <span className="font-normal text-ink-3"> (deactivated)</span>
+                        )}
+                      </p>
+                      <p className="truncate text-xs text-ink-3">{member.email}</p>
+                    </div>
+                  </div>
                 </Td>
                 <Td className="whitespace-nowrap text-ink-2 max-md:hidden">
                   {formatDate(member.joinedAt)}

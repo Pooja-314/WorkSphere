@@ -15,7 +15,7 @@ import { toast } from '@/lib/toast';
 import { useRealtimeEvents, type RealtimeConnectionStatus } from '@/lib/useRealtimeEvents';
 
 const REALTIME_STATUS: Record<RealtimeConnectionStatus, { label: string; dot: string }> = {
-  connected: { label: 'Live', dot: 'bg-ok' },
+  connected: { label: 'Live', dot: 'bg-done' },
   reconnecting: { label: 'Reconnecting', dot: 'bg-warn' },
   offline: { label: 'Offline', dot: 'bg-line-strong' },
 };
@@ -122,7 +122,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   return (
     <div className="flex min-h-screen">
-      <div className="sticky top-0 hidden h-dvh w-60 shrink-0 border-r border-line lg:block">
+      <div className="sticky top-0 hidden h-dvh w-60 shrink-0 shadow-[inset_-1px_0_0_rgb(var(--shade)/0.12),1px_0_0_rgb(255_255_255/calc(var(--glint)*0.7))] lg:block">
         {sidebar}
       </div>
 
@@ -133,17 +133,21 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-10 flex h-12 items-center gap-2 border-b border-line bg-canvas px-2 lg:hidden">
+        <header className="sticky top-0 z-10 flex h-12 items-center gap-2 bg-canvas px-2 shadow-[0_1px_0_rgb(var(--shade)/0.12)] lg:hidden">
           <IconButton label="Open navigation menu" onClick={() => setMenuOpen(true)}>
             <Menu className="h-5 w-5" aria-hidden={true} />
           </IconButton>
           <span className="truncate font-semibold">{activeOrganization?.name ?? 'WorkSphere'}</span>
         </header>
 
-        <main id="main-content" className="w-full max-w-[1440px] flex-1 px-4 py-6 lg:px-8">
+        <main id="main-content" className="w-full max-w-[1440px] flex-1 px-4 py-6 lg:px-9 lg:py-8">
           {/* Keyed so nothing typed or selected in one organization carries into another */}
           <Suspense fallback={<LoadingState label="Loading page..." />}>
-            <React.Fragment key={activeOrganization?.id}>{children}</React.Fragment>
+            <React.Fragment key={activeOrganization?.id}>
+              <div key={pathname} className="page-in">
+                {children}
+              </div>
+            </React.Fragment>
           </Suspense>
         </main>
 

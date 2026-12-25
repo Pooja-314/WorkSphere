@@ -5,6 +5,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download, Paperclip, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { z } from 'zod';
 import { ConflictBanner } from '@/components/ConflictBanner';
+import { AttachmentThumb } from '@/components/AttachmentThumb';
+import { PersonToken } from '@/components/PersonToken';
+import { StatusTrack } from '@/components/StatusTrack';
 import { ErrorState, FormError, LoadingState, StatusBadge } from '@/components/StateViews';
 import {
   Button,
@@ -15,6 +18,7 @@ import {
   Input,
   Select,
   Textarea,
+  useDialogClose,
 } from '@/components/ui';
 import { describeActivity, type TaskActivityDto } from '@/lib/activity';
 import { apiClient, isConcurrencyConflict } from '@/lib/apiClient';
@@ -95,6 +99,15 @@ export interface TaskDetailPanelProps {
   onClose: () => void;
   onTaskUpdated: (updatedTask?: TaskDto) => void;
   onSelectTask: (taskId: string) => void;
+}
+
+function CloseButton() {
+  const close = useDialogClose();
+  return (
+    <IconButton label="Close task details" onClick={close}>
+      <X className="h-5 w-5" aria-hidden={true} />
+    </IconButton>
+  );
 }
 
 function Section({
@@ -307,9 +320,7 @@ export function TaskDetailPanel({
     <Dialog label="Task details" shape="right" onClose={onClose} dismissOnBackdrop={!hasDraft}>
       <div className="sticky top-0 z-10 flex items-center justify-between gap-4 border-b border-line bg-surface py-2 pl-5 pr-2">
         <p className="truncate text-ink-2">{projectName ?? 'Task'}</p>
-        <IconButton label="Close task details" onClick={onClose}>
-          <X className="h-5 w-5" aria-hidden={true} />
-        </IconButton>
+        <CloseButton />
       </div>
 
       <div className="space-y-6 p-5">
@@ -377,6 +388,8 @@ export function TaskDetailPanel({
           </div>
         )}
         <FormError>{fieldError}</FormError>
+
+        <StatusTrack status={task.status} />
 
         <section aria-label="Task fields" className="grid gap-4 sm:grid-cols-2">
           <Field label="Status">
@@ -481,7 +494,7 @@ export function TaskDetailPanel({
             <LoadingState label="Loading subtasks..." rows={1} />
           ) : (
             subtaskList.length > 0 && (
-              <ul className="divide-y divide-line rounded border border-line">
+              <ul className="well divide-y divide-line">
                 {subtaskList.map((sub) => (
                   <li key={sub.id} className="flex items-center justify-between gap-3 px-3 py-2">
                     <button
@@ -522,9 +535,10 @@ export function TaskDetailPanel({
             <LoadingState label="Loading attachments..." rows={1} />
           ) : (
             fileList.length > 0 && (
-              <ul className="divide-y divide-line rounded border border-line">
+              <ul className="well divide-y divide-line">
                 {fileList.map((file) => (
-                  <li key={file.id} className="flex items-center gap-2 py-1 pl-3 pr-1">
+                  <li key={file.id} className="flex items-center gap-3 py-2 pl-2.5 pr-1">
+                    <AttachmentThumb orgId={orgId} file={file} />
                     <div className="min-w-0 flex-1">
                       <p className="truncate font-medium" title={file.fileName}>
                         {file.fileName}
@@ -595,30 +609,33 @@ export function TaskDetailPanel({
           ) : (
             <ul className="space-y-4">
               {commentList.map((comment) => (
-                <li key={comment.id}>
-                  <div className="flex items-center justify-between gap-2">
-                    <p>
-                      <span className="font-medium">{nameOf(comment.authorId)}</span>{' '}
-                      <span className="text-xs text-ink-3">
-                        {formatDateTime(comment.createdAt)}
-                      </span>
+                <li key={comment.id} className="flex gap-3">
+                  <PersonToken name={nameOf(comment.authorId)} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <p>
+                        <span className="font-medium">{nameOf(comment.authorId)}</span>{' '}
+                        <span className="text-xs text-ink-3">
+                          {formatDateTime(comment.createdAt)}
+                        </span>
+                      </p>
+                      {canWrite && comment.authorId === currentUserId && (
+                        <ConfirmButton
+                          iconLabel="Delete your comment"
+                          title="Delete this comment?"
+                          message="It will be removed for everyone."
+                          confirmLabel="Delete comment"
+                          disabled={deleteComment.isPending}
+                          onConfirm={() => deleteComment.mutate(comment.id)}
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden={true} />
+                        </ConfirmButton>
+                      )}
+                    </div>
+                    <p className="max-w-prose whitespace-pre-wrap break-words text-ink-2">
+                      {comment.body}
                     </p>
-                    {canWrite && comment.authorId === currentUserId && (
-                      <ConfirmButton
-                        iconLabel="Delete your comment"
-                        title="Delete this comment?"
-                        message="It will be removed for everyone."
-                        confirmLabel="Delete comment"
-                        disabled={deleteComment.isPending}
-                        onConfirm={() => deleteComment.mutate(comment.id)}
-                      >
-                        <Trash2 className="h-4 w-4" aria-hidden={true} />
-                      </ConfirmButton>
-                    )}
                   </div>
-                  <p className="max-w-prose whitespace-pre-wrap break-words text-ink-2">
-                    {comment.body}
-                  </p>
                 </li>
               ))}
               {commentList.length === 0 && !canWrite && <li className="text-ink-3">No comments</li>}

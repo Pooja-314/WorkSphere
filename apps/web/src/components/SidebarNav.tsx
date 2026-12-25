@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import Link from 'next/link';
 import {
   BarChart3,
@@ -20,6 +20,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { Logo } from '@/components/Logo';
+import { PersonToken } from '@/components/PersonToken';
 import { buttonClass, cx, IconButton, Select } from '@/components/ui';
 import { humanize } from '@/lib/format';
 import {
@@ -119,8 +120,19 @@ export function SidebarNav({
     },
   ];
 
+  // One key marks the page you are on. It slides to the next page instead of blinking there.
+  const navRef = useRef<HTMLElement>(null);
+  const keyRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const active = navRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
+    const key = keyRef.current;
+    if (!key) return;
+    key.style.opacity = active ? '1' : '0';
+    if (active) key.style.top = `${active.offsetTop}px`;
+  });
+
   return (
-    <aside aria-label="Primary navigation" className="flex h-full w-full flex-col bg-sunken/60">
+    <aside aria-label="Primary navigation" className="flex h-full w-full flex-col bg-canvas">
       <div className="px-5 pb-3 pt-5">
         <Link href="/dashboard" onClick={onNavigate} aria-label="WorkSphere home">
           <Logo />
@@ -175,7 +187,17 @@ export function SidebarNav({
         )}
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-3 py-2" aria-label="Workspace routes">
+      <nav
+        ref={navRef}
+        className="relative flex-1 overflow-y-auto px-3 py-2"
+        aria-label="Workspace routes"
+      >
+        <span
+          ref={keyRef}
+          aria-hidden="true"
+          className="key pointer-events-none absolute left-3 right-3 h-9 rounded opacity-0"
+          style={{ transition: 'top 280ms var(--settle)' }}
+        />
         {groups.map((group) => {
           const items = group.items.filter((item) => item.visible !== false);
           if (items.length === 0) return null;
@@ -193,20 +215,23 @@ export function SidebarNav({
                         onClick={onNavigate}
                         aria-current={isActive ? 'page' : undefined}
                         className={cx(
-                          'flex h-9 items-center gap-2.5 rounded px-2 transition-colors',
+                          'relative flex h-9 items-center gap-2.5 rounded px-2.5 transition-colors',
                           isActive
-                            ? 'bg-surface font-semibold text-ink ring-1 ring-line'
-                            : 'text-ink-2 hover:bg-line/60 hover:text-ink',
+                            ? 'font-semibold text-ink'
+                            : 'text-ink-2 hover:text-ink active:translate-y-px',
                         )}
                       >
                         <Icon
-                          className={cx('h-4 w-4 shrink-0', isActive && 'text-accent')}
+                          className={cx(
+                            'h-4 w-4 shrink-0',
+                            isActive && 'text-accent dark:text-ink',
+                          )}
                           strokeWidth={1.75}
                           aria-hidden={true}
                         />
                         <span className="flex-1 truncate">{item.label}</span>
                         {item.note && (
-                          <span className="text-xs font-medium text-accent">{item.note}</span>
+                          <span className="text-xs font-semibold text-accent">{item.note}</span>
                         )}
                       </Link>
                     </li>
@@ -223,11 +248,16 @@ export function SidebarNav({
           href="/profile"
           onClick={onNavigate}
           aria-current={pathname === '/profile' ? 'page' : undefined}
-          title="Your profile"
-          className="min-w-0 flex-1 rounded px-2 py-1 hover:bg-line/60"
+          data-tip="Your profile"
+          className="min-w-0 flex-1 rounded px-1 py-1 hover:bg-line/60"
         >
-          <span className="block truncate font-medium text-ink">{user.fullName}</span>
-          <span className="block truncate text-xs text-ink-3">{user.email}</span>
+          <span className="flex items-center gap-2.5">
+            <PersonToken name={user.fullName} />
+            <span className="min-w-0">
+              <span className="block truncate font-medium text-ink">{user.fullName}</span>
+              <span className="block truncate text-xs text-ink-3">{user.email}</span>
+            </span>
+          </span>
         </Link>
         {onToggleTheme && (
           <IconButton

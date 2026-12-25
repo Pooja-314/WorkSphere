@@ -62,6 +62,7 @@ export default function AuditLogsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Audit log"
+        object="audit"
         description="Changes to people, projects and settings. Entries cannot be edited or deleted."
       />
       <Panel aria-label="Audit log" flush>
