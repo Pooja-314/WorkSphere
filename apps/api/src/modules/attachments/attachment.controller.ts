@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { UnauthorizedError } from '../../lib/errors.js';
-import type { ListAttachmentsQuery } from './attachment.schemas.js';
+import { decodeFileNameHeader, type ListAttachmentsQuery } from './attachment.schemas.js';
 import type { AttachmentRequestMeta, AttachmentService } from './attachment.service.js';
 
 export class AttachmentController {
@@ -22,12 +22,11 @@ export class AttachmentController {
       if (!req.tenant) {
         throw new UnauthorizedError('Tenant context required', 'UNAUTHORIZED');
       }
-      const rawFileNameHeader = req.header('x-file-name') ?? '';
       const attachment = await this.attachmentService.uploadAttachment(
         req.tenant,
         req.params.taskId as string,
         {
-          rawFileName: rawFileNameHeader,
+          rawFileName: decodeFileNameHeader(req.header('x-file-name') ?? ''),
           rawContentType: req.header('content-type'),
           body: Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0),
         },

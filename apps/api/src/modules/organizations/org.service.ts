@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg';
 import crypto from 'node:crypto';
 import type { OrganizationRole } from '@worksphere/shared-types';
 import type { DbPools } from '../../db/dbPools.js';
@@ -273,96 +274,128 @@ export class OrganizationService {
   ): Promise<void> {
     assertOrgPermission(tenant.role, 'membership:remove_other');
 
-    await this.dbPools.appDb.withTenantTx(
-      { organizationId: tenant.organizationId, userId: tenant.userId },
-      async (client) => {
-        const lockedOwners = await this.repo.lockOwnerMemberships(client, tenant.organizationId);
+    await this.endMembership(tenant, async (client) => {
+      const lockedOwners = await this.repo.lockOwnerMemberships(client, tenant.organizationId);
 
-        const target = await this.repo.findMember(client, tenant.organizationId, targetUserId);
-        if (!target) {
-          throw new NotFoundError('Membership not found', 'MEMBERSHIP_NOT_FOUND');
+      const target = await this.repo.findMember(client, tenant.organizationId, targetUserId);
+      if (!target) {
+        throw new NotFoundError('Membership not found', 'MEMBERSHIP_NOT_FOUND');
+      }
+
+      if (target.role === 'OWNER') {
+        const remainingOwners = lockedOwners.filter((o) => o.user_id !== targetUserId);
+        if (remainingOwners.length === 0) {
+          throw new ConflictError(
+            'Cannot remove the last active organization owner',
+            'LAST_OWNER_PROTECTED',
+          );
         }
+      }
 
-        if (target.role === 'OWNER') {
-          const remainingOwners = lockedOwners.filter((o) => o.user_id !== targetUserId);
-          if (remainingOwners.length === 0) {
-            throw new ConflictError(
-              'Cannot remove the last active organization owner',
-              'LAST_OWNER_PROTECTED',
-            );
-          }
-        }
+      const unassignedTasks = await this.repo.unassignMemberTasks(client, {
+        organizationId: tenant.organizationId,
+        targetUserId,
+        actorId: tenant.userId,
+        requestId: meta.requestId,
+      });
+      const revokedInvitations = await this.repo.deletePendingInvitationsFor(
+        client,
+        tenant.organizationId,
+        targetUserId,
+      );
+      const deleted = await this.repo.deleteMembership(client, tenant.organizationId, targetUserId);
+      if (!deleted) {
+        throw new NotFoundError('Membership not found', 'MEMBERSHIP_NOT_FOUND');
+      }
 
-        const deleted = await this.repo.deleteMembership(
-          client,
-          tenant.organizationId,
+      await this.repo.writeTenantAuditLog(client, {
+        organizationId: tenant.organizationId,
+        actorId: tenant.userId,
+        action: 'MEMBERSHIP_REMOVED',
+        resourceType: 'membership',
+        resourceId: target.id,
+        metadata: {
           targetUserId,
-        );
-        if (!deleted) {
-          throw new NotFoundError('Membership not found', 'MEMBERSHIP_NOT_FOUND');
-        }
-
-        await this.repo.writeTenantAuditLog(client, {
-          organizationId: tenant.organizationId,
-          actorId: tenant.userId,
-          action: 'MEMBERSHIP_REMOVED',
-          resourceType: 'membership',
-          resourceId: target.id,
-          metadata: {
-            targetUserId,
-            removedRole: target.role,
-          },
-          correlationId: meta.requestId,
-          ipAddress: meta.ipAddress,
-        });
-      },
-    );
+          removedRole: target.role,
+          unassignedTasks,
+          revokedInvitations,
+        },
+        correlationId: meta.requestId,
+        ipAddress: meta.ipAddress,
+      });
+    });
   }
 
   public async leaveOrganization(tenant: TenantContext, meta: OrgRequestMeta): Promise<void> {
     assertOrgPermission(tenant.role, 'membership:leave_self');
 
-    await this.dbPools.appDb.withTenantTx(
-      { organizationId: tenant.organizationId, userId: tenant.userId },
-      async (client) => {
-        if (tenant.role === 'OWNER') {
-          const lockedOwners = await this.repo.lockOwnerMemberships(client, tenant.organizationId);
-          const remainingOwners = lockedOwners.filter((o) => o.user_id !== tenant.userId);
-          if (remainingOwners.length === 0) {
-            throw new ConflictError(
-              'Cannot leave organization as the last active owner',
-              'LAST_OWNER_PROTECTED',
-            );
-          }
+    await this.endMembership(tenant, async (client) => {
+      if (tenant.role === 'OWNER') {
+        const lockedOwners = await this.repo.lockOwnerMemberships(client, tenant.organizationId);
+        const remainingOwners = lockedOwners.filter((o) => o.user_id !== tenant.userId);
+        if (remainingOwners.length === 0) {
+          throw new ConflictError(
+            'Cannot leave organization as the last active owner',
+            'LAST_OWNER_PROTECTED',
+          );
         }
+      }
 
-        const target = await this.repo.findMember(client, tenant.organizationId, tenant.userId);
-        if (!target) {
-          throw new NotFoundError('Membership not found', 'MEMBERSHIP_NOT_FOUND');
-        }
+      const target = await this.repo.findMember(client, tenant.organizationId, tenant.userId);
+      if (!target) {
+        throw new NotFoundError('Membership not found', 'MEMBERSHIP_NOT_FOUND');
+      }
 
-        const deleted = await this.repo.deleteMembership(
-          client,
-          tenant.organizationId,
-          tenant.userId,
+      const unassignedTasks = await this.repo.unassignMemberTasks(client, {
+        organizationId: tenant.organizationId,
+        targetUserId: tenant.userId,
+        actorId: tenant.userId,
+        requestId: meta.requestId,
+      });
+      const deleted = await this.repo.deleteMembership(
+        client,
+        tenant.organizationId,
+        tenant.userId,
+      );
+      if (!deleted) {
+        throw new NotFoundError('Membership not found', 'MEMBERSHIP_NOT_FOUND');
+      }
+
+      await this.repo.writeTenantAuditLog(client, {
+        organizationId: tenant.organizationId,
+        actorId: tenant.userId,
+        action: 'MEMBERSHIP_LEFT',
+        resourceType: 'membership',
+        resourceId: target.id,
+        metadata: {
+          role: target.role,
+          unassignedTasks,
+        },
+        correlationId: meta.requestId,
+        ipAddress: meta.ipAddress,
+      });
+    });
+  }
+
+  /**
+   * A task assigned to this person after their tasks were released makes the
+   * delete fail on the foreign key. Starting again picks that task up too.
+   */
+  private async endMembership(
+    tenant: TenantContext,
+    work: (client: PoolClient) => Promise<void>,
+  ): Promise<void> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await this.dbPools.appDb.withTenantTx(
+          { organizationId: tenant.organizationId, userId: tenant.userId },
+          work,
         );
-        if (!deleted) {
-          throw new NotFoundError('Membership not found', 'MEMBERSHIP_NOT_FOUND');
+      } catch (error) {
+        if ((error as { code?: string }).code !== '23503' || attempt === 5) {
+          throw error;
         }
-
-        await this.repo.writeTenantAuditLog(client, {
-          organizationId: tenant.organizationId,
-          actorId: tenant.userId,
-          action: 'MEMBERSHIP_LEFT',
-          resourceType: 'membership',
-          resourceId: target.id,
-          metadata: {
-            role: target.role,
-          },
-          correlationId: meta.requestId,
-          ipAddress: meta.ipAddress,
-        });
-      },
-    );
+      }
+    }
   }
 }

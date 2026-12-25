@@ -22,7 +22,7 @@ const IDS = {
     alphaPm: '10000000-0000-4000-8000-000000000012',
     alphaMember: '10000000-0000-4000-8000-000000000013',
     alphaAuditor: '10000000-0000-4000-8000-000000000014',
-    alphaInviteeValid: '10000000-0000-4000-8000-000000000015',
+    betaMember: '10000000-0000-4000-8000-000000000023',
     betaOwner: '10000000-0000-4000-8000-000000000021',
   },
 } as const;
@@ -89,7 +89,7 @@ describe('Phase 2C — Live PostgreSQL RBAC, Tenant Isolation, Organizations & M
           );
           await client.query(
             `DELETE FROM public.memberships WHERE organization_id = $1 AND user_id = $2`,
-            [IDS.orgs.alpha, IDS.users.alphaInviteeValid],
+            [IDS.orgs.alpha, IDS.users.betaMember],
           );
         },
       )
@@ -365,9 +365,9 @@ describe('Phase 2C — Live PostgreSQL RBAC, Tenant Isolation, Organizations & M
 
   it('supports member removal by owner and self-leave by non-owner without leaving stale context', async () => {
     const ownerTok = tokenFor(IDS.users.alphaOwner);
-    const inviteeTok = tokenFor(IDS.users.alphaInviteeValid);
+    const leaverTok = tokenFor(IDS.users.betaMember);
 
-    // Owner adds alphaInviteeValid temporarily as TEAM_MEMBER
+    // Owner adds a person with no open invitation temporarily as TEAM_MEMBER
     await dbPools.appDb.withTenantTx(
       { organizationId: IDS.orgs.alpha, userId: IDS.users.alphaOwner },
       (c) =>
@@ -375,14 +375,14 @@ describe('Phase 2C — Live PostgreSQL RBAC, Tenant Isolation, Organizations & M
           `INSERT INTO public.memberships (organization_id, user_id, role, updated_at)
            VALUES ($1, $2, 'TEAM_MEMBER', now())
            ON CONFLICT (organization_id, user_id) DO NOTHING`,
-          [IDS.orgs.alpha, IDS.users.alphaInviteeValid],
+          [IDS.orgs.alpha, IDS.users.betaMember],
         ),
     );
 
     // Non-owner leaves cleanly
     const leaveRes = await request(app)
       .post(`/api/v1/organizations/${IDS.orgs.alpha}/leave`)
-      .set('Authorization', `Bearer ${inviteeTok}`);
+      .set('Authorization', `Bearer ${leaverTok}`);
     expect(leaveRes.status).toBe(200);
 
     // Re-add and verify Owner can remove member
@@ -392,12 +392,12 @@ describe('Phase 2C — Live PostgreSQL RBAC, Tenant Isolation, Organizations & M
         c.query(
           `INSERT INTO public.memberships (organization_id, user_id, role, updated_at)
            VALUES ($1, $2, 'TEAM_MEMBER', now())`,
-          [IDS.orgs.alpha, IDS.users.alphaInviteeValid],
+          [IDS.orgs.alpha, IDS.users.betaMember],
         ),
     );
 
     const removeRes = await request(app)
-      .delete(`/api/v1/organizations/${IDS.orgs.alpha}/members/${IDS.users.alphaInviteeValid}`)
+      .delete(`/api/v1/organizations/${IDS.orgs.alpha}/members/${IDS.users.betaMember}`)
       .set('Authorization', `Bearer ${ownerTok}`);
     expect(removeRes.status).toBe(200);
 

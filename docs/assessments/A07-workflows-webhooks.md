@@ -30,7 +30,7 @@ User-defined conditions are validated strictly via Zod and evaluated by [`apps/w
 - **Actions:**
   - `ASSIGN_USER`: Verifies active same-org membership, atomically updates `tasks.assignee_id` (and optional `status`), increments `tasks.version`, and writes `WORKFLOW_ACTION_APPLIED` in `task_activities`.
   - `SEND_NOTIFICATION`: Creates an idempotent `IN_APP` notification (`wf_notif:<ruleId>:<triggerEventId>:<userId>`) and, when `sendEmail: true`, reserves an idempotent `EMAIL` delivery (`wf_email:<ruleId>:<triggerEventId>:<userId>`) and delivers via local Mailpit (`127.0.0.1:1025`).
-  - `DISPATCH_WEBHOOK`: Validates URL safety (blocking cloud metadata SSRF) and records deterministic execution telemetry.
+  - `DISPATCH_WEBHOOK`: Sends one unsigned `POST` through the same SSRF-safe sender as outbound webhooks and marks the run `SUCCEEDED` only on a 2xx response. Placeholder `example.com` addresses are refused.
 - **Recursive Loop Prevention:**
   1. Workflow-initiated task updates do **not** emit cascading outbox trigger events.
   2. `WorkflowProcessor` explicitly skips any event carrying `payload.source === 'workflow'` (`SKIPPED_LOOP_GUARD`).

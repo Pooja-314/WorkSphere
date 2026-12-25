@@ -36,7 +36,7 @@ export function createApp(options: CreateAppOptions): Express {
   const app = express();
 
   app.disable('x-powered-by');
-  app.set('trust proxy', 1);
+  app.set('trust proxy', env.TRUST_PROXY_HOPS);
 
   // 1. Correlation ID on every request and response
   app.use(requestIdMiddleware);

@@ -52,5 +52,10 @@
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.19.1"
+  },
+  "overrides": {
+    "effect": "^3.22.1",
+    "deepmerge-ts": "^8.0.0",
+    "jsdom": "^29.1.1"
   }
 }

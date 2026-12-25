@@ -5,7 +5,7 @@ import { createAuthenticateMiddleware } from '../../middleware/authenticate.js';
 import { createRateLimiter } from '../../middleware/rateLimit.js';
 import { createRequireTrustedOriginMiddleware } from '../../middleware/requireTrustedOrigin.js';
 import { validateRequest } from '../../middleware/validate.js';
-import { loginBodySchema, registerBodySchema } from './auth.schemas.js';
+import { loginBodySchema, registerBodySchema, updateProfileBodySchema } from './auth.schemas.js';
 import { AuthService } from './auth.service.js';
 import { AuthController } from './auth.controller.js';
 
@@ -34,10 +34,21 @@ export function createAuthRouter(dbPools: DbPools, env: AppEnv): Router {
     validateRequest({ body: loginBodySchema }),
     authController.login,
   );
-  router.post('/refresh', authRateLimiter, requireTrustedOrigin, authController.refresh);
+  // Every page load refreshes the session, so it must not use up the sign-in attempts
+  const refreshRateLimiter = createRateLimiter({
+    windowMs: env.RATE_LIMIT_WINDOW_MS,
+    max: env.RATE_LIMIT_MAX_REQUESTS,
+  });
+  router.post('/refresh', refreshRateLimiter, requireTrustedOrigin, authController.refresh);
   router.post('/logout', requireTrustedOrigin, authController.logout);
   router.post('/logout-all', authenticate, authController.logoutAll);
   router.get('/me', authenticate, authController.me);
+  router.patch(
+    '/me',
+    authenticate,
+    validateRequest({ body: updateProfileBodySchema }),
+    authController.updateMe,
+  );
 
   return router;
 }

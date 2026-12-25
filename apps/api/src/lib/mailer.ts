@@ -1,4 +1,4 @@
-import net from 'node:net';
+import nodemailer, { type Transporter } from 'nodemailer';
 import type { AppEnv } from '../config/env.js';
 
 export interface EmailMessage {
@@ -8,6 +8,8 @@ export interface EmailMessage {
 }
 
 export interface Mailer {
+  /** False when messages are only kept in memory, so nobody receives them. */
+  readonly delivers: boolean;
   send(message: EmailMessage): Promise<void>;
 }
 
@@ -16,6 +18,7 @@ export interface Mailer {
  * inspect outbound invitation links without depending on external SMTP delivery.
  */
 export class MemoryMailer implements Mailer {
+  public readonly delivers = false;
   public readonly sent: EmailMessage[] = [];
 
   public async send(message: EmailMessage): Promise<void> {
@@ -28,88 +31,55 @@ export class MemoryMailer implements Mailer {
 }
 
 /**
- * Minimal zero-dependency RFC-5321 SMTP client for local Mailpit (`127.0.0.1:1025`).
- * Keeps the project strictly ₹0 with zero external email SDK dependencies.
+ * SMTP delivery. Without SMTP_USER it talks to a local catcher such as Mailpit.
+ * With one, it signs in and refuses to send unless the connection is encrypted.
+ * Either way it encrypts when the server offers to.
  */
-export class LocalSmtpMailer implements Mailer {
+export class SmtpMailer implements Mailer {
+  public readonly delivers = true;
+  private readonly transport: Transporter;
+
   constructor(
-    private readonly host: string,
-    private readonly port: number,
+    options: { host: string; port: number; user: string; pass: string },
     private readonly from: string,
+  ) {
+    this.transport = nodemailer.createTransport({
+      host: options.host,
+      port: options.port,
+      secure: options.port === 465,
+      requireTLS: options.user !== '' && options.port !== 465,
+      ...(options.user === '' ? {} : { auth: { user: options.user, pass: options.pass } }),
+      connectionTimeout: 5_000,
+      greetingTimeout: 5_000,
+      socketTimeout: 5_000,
+    });
+  }
+
+  public async send(message: EmailMessage): Promise<void> {
+    await this.transport.sendMail({ from: this.from, ...message });
+  }
+}
+
+/** Resend HTTP API (EMAIL_PROVIDER=resend). */
+export class ResendMailer implements Mailer {
+  public readonly delivers = true;
+
+  constructor(
+    private readonly apiKey: string,
+    private readonly from: string,
+    private readonly endpoint = 'https://api.resend.com/emails',
   ) {}
 
   public async send(message: EmailMessage): Promise<void> {
-    const safeTo = message.to.replace(/[\r\n]/g, '');
-    const safeSubject = message.subject.replace(/[\r\n]/g, '');
-    const safeFrom = this.from.replace(/[\r\n]/g, '');
-    const body = message.text.replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..');
-
-    await new Promise<void>((resolve, reject) => {
-      const socket = net.createConnection({ host: this.host, port: this.port });
-      socket.setTimeout(5_000);
-
-      let settled = false;
-      const finishOk = (): void => {
-        if (!settled) {
-          settled = true;
-          socket.end();
-          resolve();
-        }
-      };
-      const finishErr = (err: Error): void => {
-        if (!settled) {
-          settled = true;
-          socket.destroy();
-          reject(err);
-        }
-      };
-
-      const commands = [
-        `HELO worksphere.local\r\n`,
-        `MAIL FROM:<${safeFrom}>\r\n`,
-        `RCPT TO:<${safeTo}>\r\n`,
-        `DATA\r\n`,
-        `From: ${safeFrom}\r\nTo: ${safeTo}\r\nSubject: ${safeSubject}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}\r\n.\r\n`,
-        `QUIT\r\n`,
-      ];
-      let step = 0;
-      let buffer = '';
-
-      socket.on('timeout', () => {
-        finishErr(new Error('SMTP connection timed out'));
-      });
-      socket.on('error', (err) => {
-        finishErr(err);
-      });
-      socket.on('close', () => {
-        if (!settled) {
-          finishErr(new Error('SMTP connection closed unexpectedly before completion'));
-        }
-      });
-      socket.on('data', (chunk) => {
-        buffer += chunk.toString('utf8');
-        if (!buffer.includes('\r\n')) {
-          return;
-        }
-        const lines = buffer.split('\r\n');
-        buffer = lines.pop() ?? '';
-        const lastLine = lines.filter(Boolean).at(-1);
-        if (!lastLine || lastLine.length < 3 || lastLine[3] === '-') {
-          return;
-        }
-        const code = Number(lastLine.slice(0, 3));
-        if (!Number.isInteger(code) || code >= 400) {
-          finishErr(new Error(`SMTP rejected command with response: ${lastLine.slice(0, 3)}`));
-          return;
-        }
-        if (step < commands.length) {
-          socket.write(commands[step]!);
-          step += 1;
-        } else {
-          finishOk();
-        }
-      });
+    const res = await fetch(this.endpoint, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: this.from, ...message }),
+      signal: AbortSignal.timeout(10_000),
     });
+    if (!res.ok) {
+      throw new Error(`Resend rejected the email with HTTP ${res.status}`);
+    }
   }
 }
 
@@ -117,5 +87,11 @@ export function createMailer(env: AppEnv): Mailer {
   if (env.EMAIL_PROVIDER === 'memory' || env.NODE_ENV === 'test') {
     return new MemoryMailer();
   }
-  return new LocalSmtpMailer(env.SMTP_HOST, env.SMTP_PORT, env.EMAIL_FROM);
+  if (env.EMAIL_PROVIDER === 'resend') {
+    return new ResendMailer(env.RESEND_API_KEY, env.EMAIL_FROM);
+  }
+  return new SmtpMailer(
+    { host: env.SMTP_HOST, port: env.SMTP_PORT, user: env.SMTP_USER, pass: env.SMTP_PASS },
+    env.EMAIL_FROM,
+  );
 }

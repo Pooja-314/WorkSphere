@@ -1,387 +1,544 @@
 'use client';
 
 import React, { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Trash2, X } from 'lucide-react';
+import Link from 'next/link';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Plus, Trash2 } from 'lucide-react';
 import { z } from 'zod';
-import { EmptyState, ErrorState, LoadingState, StatusBadge } from '@/components/StateViews';
-import { apiClient, ApiError } from '@/lib/apiClient';
+import {
+  EmptyState,
+  ErrorState,
+  FormError,
+  LoadingState,
+  StatusBadge,
+} from '@/components/StateViews';
+import {
+  Button,
+  buttonClass,
+  ConfirmButton,
+  cx,
+  Dialog,
+  DialogHeader,
+  Field,
+  Input,
+  PageHeader,
+  Pagination,
+  Panel,
+  SearchInput,
+  Select,
+  Textarea,
+} from '@/components/ui';
+import { apiClient } from '@/lib/apiClient';
 import { useAuth } from '@/lib/authContext';
+import { errorMessage, formatDate, fromDateInput, humanize } from '@/lib/format';
+import { getAll } from '@/lib/queries';
 import { canWriteProjects } from '@/lib/rbac';
-import type { MilestoneDto, ProjectDto } from '@/lib/types';
+import { toast } from '@/lib/toast';
+import type { MilestoneDto, PaginationMeta, ProjectDto, ProjectStatus, TeamDto } from '@/lib/types';
+import { toQuery, useUrlState } from '@/lib/useUrlState';
 
-const createProjectSchema = z.object({
+const PAGE_SIZE = 20;
+
+/** Mirrors the transitions the API accepts. */
+const NEXT_STATUSES: Record<ProjectStatus, ProjectStatus[]> = {
+  ACTIVE: ['ACTIVE', 'ON_HOLD', 'COMPLETED', 'ARCHIVED'],
+  ON_HOLD: ['ON_HOLD', 'ACTIVE', 'ARCHIVED'],
+  COMPLETED: ['COMPLETED', 'ACTIVE', 'ARCHIVED'],
+  ARCHIVED: ['ARCHIVED', 'ACTIVE'],
+};
+const PROJECT_STATUSES = Object.keys(NEXT_STATUSES) as ProjectStatus[];
+
+const projectSchema = z.object({
   name: z.string().trim().min(2, 'Project name must be at least 2 characters').max(150),
-  description: z.string().trim().max(2000).optional(),
+  description: z.string().trim().max(2000),
+  teamId: z.string(),
 });
 
-const createMilestoneSchema = z.object({
+const milestoneSchema = z.object({
   title: z.string().trim().min(2, 'Milestone title must be at least 2 characters').max(150),
-  description: z.string().trim().max(2000).optional(),
+  description: z.string().trim().max(2000),
+  dueDate: z.string(),
 });
+
+function ProjectDialog({
+  orgId,
+  project,
+  onClose,
+  onSaved,
+}: {
+  orgId: string;
+  project?: ProjectDto;
+  onClose: () => void;
+  onSaved: (project: ProjectDto) => void;
+}) {
+  const [name, setName] = useState(project?.name ?? '');
+  const [description, setDescription] = useState(project?.description ?? '');
+  const [teamId, setTeamId] = useState(project?.teamId ?? '');
+  const [status, setStatus] = useState<ProjectStatus>(project?.status ?? 'ACTIVE');
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const teams = useQuery({
+    queryKey: ['organization-teams', orgId, 'options'],
+    queryFn: () => getAll<'teams', TeamDto>(`/organizations/${orgId}/teams`, 'teams'),
+  });
+
+  const save = useMutation({
+    mutationFn: (values: z.infer<typeof projectSchema>) => {
+      const body = {
+        name: values.name,
+        description: values.description || null,
+        teamId: values.teamId || null,
+        status,
+      };
+      return project
+        ? apiClient.patch<{ project: ProjectDto }>(
+            `/organizations/${orgId}/projects/${project.id}`,
+            body,
+          )
+        : apiClient.post<{ project: ProjectDto }>(`/organizations/${orgId}/projects`, body);
+    },
+    onSuccess: (res) => {
+      toast.success(project ? 'Project saved.' : `Created “${res.project.name}”.`);
+      onSaved(res.project);
+    },
+    onError: (err) => setFormError(errorMessage(err, 'The project could not be saved.')),
+  });
+
+  const title = project ? 'Edit project' : 'New project';
+  return (
+    <Dialog label={title} onClose={onClose} dismissOnBackdrop={false}>
+      <DialogHeader title={title} onClose={onClose} />
+      <form
+        noValidate
+        className="space-y-4 p-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const parsed = projectSchema.safeParse({ name, description, teamId });
+          if (!parsed.success) {
+            setFormError(parsed.error.issues[0]!.message);
+            return;
+          }
+          setFormError(null);
+          save.mutate(parsed.data);
+        }}
+      >
+        <FormError>{formError}</FormError>
+        <Field label="Project name">
+          <Input
+            id="project-name"
+            autoFocus
+            maxLength={150}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </Field>
+        <Field
+          label="Description"
+          hint="Optional. What the project is for and what counts as done."
+        >
+          <Textarea
+            id="project-description"
+            maxLength={2000}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+        </Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Team">
+            <Select className="w-full" value={teamId} onChange={(e) => setTeamId(e.target.value)}>
+              <option value="">No team</option>
+              {teams.data?.teams.map((team) => (
+                <option key={team.id} value={team.id}>
+                  {team.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          {project && (
+            <Field label="Status">
+              <Select
+                className="w-full"
+                value={status}
+                onChange={(e) => setStatus(e.target.value as ProjectStatus)}
+              >
+                {NEXT_STATUSES[project.status].map((s) => (
+                  <option key={s} value={s}>
+                    {humanize(s)}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
+        </div>
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" pending={save.isPending}>
+            {project ? 'Save project' : 'Create project'}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+function Milestones({
+  orgId,
+  projectId,
+  canWrite,
+}: {
+  orgId: string;
+  projectId: string;
+  canWrite: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const base = `/organizations/${orgId}/projects/${projectId}/milestones`;
+  const queryKey = ['milestones', orgId, projectId];
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [dueDate, setDueDate] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const { data, isPending, error, refetch } = useQuery({
+    queryKey,
+    queryFn: () => getAll<'milestones', MilestoneDto>(base, 'milestones'),
+  });
+  const refresh = () => queryClient.invalidateQueries({ queryKey });
+
+  const create = useMutation({
+    mutationFn: (values: z.infer<typeof milestoneSchema>) =>
+      apiClient.post(base, {
+        title: values.title,
+        description: values.description || undefined,
+        dueDate: fromDateInput(values.dueDate),
+      }),
+    onSuccess: async () => {
+      setTitle('');
+      setDescription('');
+      setDueDate('');
+      await refresh();
+    },
+    onError: (err) => setFormError(errorMessage(err, 'Failed to create milestone')),
+  });
+  const setStatus = useMutation({
+    mutationFn: ({ id, status }: { id: string; status: MilestoneDto['status'] }) =>
+      apiClient.patch(`${base}/${id}`, { status }),
+    onSuccess: refresh,
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => apiClient.delete(`${base}/${id}`),
+    onSuccess: refresh,
+  });
+
+  const milestones = data?.milestones ?? [];
+  return (
+    <Panel title="Milestones" aria-label="Project milestones" flush>
+      {isPending ? (
+        <LoadingState label="Loading milestones..." rows={2} />
+      ) : error ? (
+        <div className="p-4">
+          <ErrorState
+            message={errorMessage(error, 'Failed to load milestones')}
+            onRetry={() => void refetch()}
+          />
+        </div>
+      ) : milestones.length === 0 ? (
+        <p className="px-4 py-3 text-ink-2">
+          No milestones yet. Use them for dates the whole project works towards.
+        </p>
+      ) : (
+        <ul className="divide-y divide-line">
+          {milestones.map((m) => (
+            <li key={m.id} className="flex items-center gap-3 py-1.5 pl-4 pr-2">
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-medium">{m.title}</p>
+                {m.description && <p className="break-words text-ink-2">{m.description}</p>}
+                <p className="text-xs text-ink-3">
+                  {m.dueDate ? `Due ${formatDate(m.dueDate)}` : 'No date'}
+                </p>
+              </div>
+              {canWrite ? (
+                <>
+                  <Select
+                    aria-label={`Status for milestone ${m.title}`}
+                    value={m.status}
+                    disabled={setStatus.isPending}
+                    onChange={(e) =>
+                      setStatus.mutate({
+                        id: m.id,
+                        status: e.target.value as MilestoneDto['status'],
+                      })
+                    }
+                  >
+                    {(['OPEN', 'COMPLETED', 'ARCHIVED'] as const).map((s) => (
+                      <option key={s} value={s}>
+                        {humanize(s)}
+                      </option>
+                    ))}
+                  </Select>
+                  <ConfirmButton
+                    iconLabel={`Delete milestone ${m.title}`}
+                    title="Delete this milestone?"
+                    message={`“${m.title}” will be deleted. A milestone that still has tasks cannot be deleted.`}
+                    confirmLabel="Delete milestone"
+                    disabled={remove.isPending}
+                    onConfirm={() => remove.mutate(m.id)}
+                  >
+                    <Trash2 className="h-4 w-4" aria-hidden={true} />
+                  </ConfirmButton>
+                </>
+              ) : (
+                <StatusBadge value={m.status} />
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {canWrite && (
+        <form
+          noValidate
+          className="space-y-2 border-t border-line p-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const parsed = milestoneSchema.safeParse({ title, description, dueDate });
+            setFormError(parsed.success ? null : parsed.error.issues[0]!.message);
+            if (parsed.success) create.mutate(parsed.data);
+          }}
+        >
+          <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+            <Input
+              aria-label="Milestone title"
+              maxLength={150}
+              placeholder="Add a milestone"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+            <Input
+              type="date"
+              aria-label="Milestone due date"
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+            />
+            <Button type="submit" variant="secondary" pending={create.isPending}>
+              <Plus className="h-4 w-4" aria-hidden={true} />
+              Add milestone
+            </Button>
+          </div>
+          <Input
+            aria-label="Milestone description"
+            maxLength={2000}
+            placeholder="Description (optional)"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+          />
+          <FormError>{formError}</FormError>
+        </form>
+      )}
+    </Panel>
+  );
+}
 
 export default function ProjectsPage() {
   const { activeOrganization, activeRole } = useAuth();
   const orgId = activeOrganization?.id;
   const queryClient = useQueryClient();
+  const url = useUrlState();
+  const [dialog, setDialog] = useState<'new' | 'edit' | null>(null);
+  const canWrite = canWriteProjects(activeRole);
 
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
-  const [modalOpen, setModalOpen] = useState(false);
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [formError, setFormError] = useState<string | null>(null);
-
-  const [milestoneTitle, setMilestoneTitle] = useState('');
-  const [milestoneDescription, setMilestoneDescription] = useState('');
-  const [milestoneError, setMilestoneError] = useState<string | null>(null);
-
-  const canCreate = canWriteProjects(activeRole);
-
-  const {
-    data: projectsRes,
-    isLoading,
-    error,
-    refetch,
-  } = useQuery({
-    queryKey: ['projects', orgId],
+  const listQuery = toQuery({
+    limit: PAGE_SIZE,
+    offset: url.offset || undefined,
+    search: url.get('q'),
+    status: url.get('status'),
+  });
+  const { data, isPending, error, refetch } = useQuery({
+    queryKey: ['projects', orgId, 'list', listQuery],
     queryFn: () =>
-      apiClient.get<{ projects: ProjectDto[] }>(`/organizations/${orgId}/projects?limit=50`),
+      apiClient.get<{ projects: ProjectDto[]; pagination: PaginationMeta }>(
+        `/organizations/${orgId}/projects?${listQuery}`,
+      ),
     enabled: Boolean(orgId),
+    placeholderData: keepPreviousData,
   });
+  const projects = data?.projects ?? [];
+  const selected = projects.find((p) => p.id === url.get('project')) ?? projects[0];
 
-  const projects = projectsRes?.projects ?? [];
-  const effectiveProjectId = selectedProjectId ?? projects[0]?.id ?? null;
+  const refreshProjects = () => queryClient.invalidateQueries({ queryKey: ['projects', orgId] });
 
-  const { data: milestonesRes, isLoading: milestonesLoading } = useQuery({
-    queryKey: ['milestones', orgId, effectiveProjectId],
-    queryFn: () =>
-      apiClient.get<{ milestones: MilestoneDto[] }>(
-        `/organizations/${orgId}/projects/${effectiveProjectId}/milestones?limit=25`,
-      ),
-    enabled: Boolean(orgId && effectiveProjectId),
-  });
-
-  const createMutation = useMutation({
-    mutationFn: (payload: { name: string; description?: string }) =>
-      apiClient.post<{ project: ProjectDto }>(`/organizations/${orgId}/projects`, payload),
+  const remove = useMutation({
+    mutationFn: (id: string) => apiClient.delete(`/organizations/${orgId}/projects/${id}`),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['projects', orgId] });
-      setName('');
-      setDescription('');
-      setFormError(null);
-      setModalOpen(false);
-    },
-    onError: (err) => {
-      setFormError(err instanceof ApiError ? err.message : 'Failed to create project');
+      toast.success('Project deleted.');
+      url.set({ project: '' });
+      await refreshProjects();
     },
   });
 
-  const createMilestoneMutation = useMutation({
-    mutationFn: (payload: { title: string; description?: string }) =>
-      apiClient.post<{ milestone: MilestoneDto }>(
-        `/organizations/${orgId}/projects/${effectiveProjectId}/milestones`,
-        payload,
-      ),
-    onSuccess: async () => {
-      setMilestoneTitle('');
-      setMilestoneDescription('');
-      setMilestoneError(null);
-      await queryClient.invalidateQueries({ queryKey: ['milestones', orgId, effectiveProjectId] });
-    },
-    onError: (err) => {
-      setMilestoneError(err instanceof ApiError ? err.message : 'Failed to create milestone');
-    },
-  });
-
-  const deleteMilestoneMutation = useMutation({
-    mutationFn: (milestoneId: string) =>
-      apiClient.delete<{ message: string }>(
-        `/organizations/${orgId}/projects/${effectiveProjectId}/milestones/${milestoneId}`,
-      ),
-    onSuccess: async () => {
-      setMilestoneError(null);
-      await queryClient.invalidateQueries({ queryKey: ['milestones', orgId, effectiveProjectId] });
-    },
-    onError: (err) => {
-      setMilestoneError(err instanceof ApiError ? err.message : 'Failed to delete milestone');
-    },
-  });
-
-  const handleCreate = (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const parsed = createProjectSchema.safeParse({
-      name,
-      description: description.trim() ? description : undefined,
-    });
-    if (!parsed.success) {
-      setFormError(parsed.error.issues[0]?.message ?? 'Invalid project details');
-      return;
-    }
-    setFormError(null);
-    createMutation.mutate(parsed.data);
-  };
-
-  const handleCreateMilestone = (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    if (!effectiveProjectId) {
-      return;
-    }
-    const parsed = createMilestoneSchema.safeParse({
-      title: milestoneTitle,
-      description: milestoneDescription.trim() ? milestoneDescription : undefined,
-    });
-    if (!parsed.success) {
-      setMilestoneError(parsed.error.issues[0]?.message ?? 'Invalid milestone details');
-      return;
-    }
-    setMilestoneError(null);
-    createMilestoneMutation.mutate(parsed.data);
-  };
+  const isFiltered = Boolean(url.get('q') || url.get('status'));
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Projects</h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            Tenant-scoped projects and delivery milestones.
-          </p>
-        </div>
-        {canCreate && (
-          <button
-            type="button"
-            onClick={() => setModalOpen(true)}
-            className="inline-flex items-center gap-2 rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-500"
-          >
-            <Plus className="h-4 w-4" aria-hidden={true} />
-            New Project
-          </button>
-        )}
-      </div>
+      <PageHeader
+        title="Projects"
+        actions={
+          canWrite && (
+            <Button onClick={() => setDialog('new')}>
+              <Plus className="h-4 w-4" aria-hidden={true} />
+              New project
+            </Button>
+          )
+        }
+      />
 
-      {isLoading ? (
-        <LoadingState label="Loading projects..." />
-      ) : error ? (
+      {error ? (
         <ErrorState
-          message={error instanceof Error ? error.message : 'Failed to load projects'}
+          title="Projects could not be loaded"
+          message={errorMessage(error, 'Failed to load projects')}
           onRetry={() => void refetch()}
         />
-      ) : projects.length === 0 ? (
-        <EmptyState
-          title="No projects yet"
-          description="Create your first project to start organizing milestones and tasks."
-        />
       ) : (
-        <div className="grid gap-6 lg:grid-cols-3">
-          <div className="space-y-3 lg:col-span-2">
-            {projects.map((project) => {
-              const isSelected = project.id === effectiveProjectId;
-              return (
-                <button
-                  key={project.id}
-                  type="button"
-                  onClick={() => setSelectedProjectId(project.id)}
-                  className={`w-full rounded-xl border p-4 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-brand-500 ${
-                    isSelected
-                      ? 'border-brand-500 bg-brand-50/40 dark:bg-brand-600/10'
-                      : 'border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                      {project.name}
-                    </h2>
-                    <StatusBadge value={project.status} />
-                  </div>
-                  {project.description && (
-                    <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-                      {project.description}
-                    </p>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          <section
-            aria-label="Project milestones"
-            className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
-          >
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Milestones
-            </h2>
-
-            {canCreate && effectiveProjectId && (
-              <form onSubmit={handleCreateMilestone} className="mt-4 space-y-2">
-                {milestoneError && (
-                  <div
-                    role="alert"
-                    className="rounded-md bg-red-50 p-2.5 text-xs text-red-700 dark:bg-red-950/60 dark:text-red-200"
-                  >
-                    {milestoneError}
-                  </div>
-                )}
-                <input
-                  type="text"
-                  aria-label="Milestone title"
-                  value={milestoneTitle}
-                  onChange={(e) => setMilestoneTitle(e.target.value)}
-                  placeholder="New milestone title..."
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                />
-                <input
-                  type="text"
-                  aria-label="Milestone description"
-                  value={milestoneDescription}
-                  onChange={(e) => setMilestoneDescription(e.target.value)}
-                  placeholder="Optional description..."
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                />
-                <button
-                  type="submit"
-                  disabled={createMilestoneMutation.isPending}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700 focus:outline-none focus:ring-2 focus:ring-brand-500 disabled:opacity-60"
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden={true} />
-                  {createMilestoneMutation.isPending ? 'Adding...' : 'Add Milestone'}
-                </button>
-              </form>
-            )}
-
-            {milestonesLoading ? (
-              <p className="mt-4 text-sm text-slate-500">Loading milestones...</p>
-            ) : (milestonesRes?.milestones?.length ?? 0) === 0 ? (
-              <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">
-                No milestones for the selected project.
-              </p>
-            ) : (
-              <ul className="mt-4 space-y-3">
-                {milestonesRes!.milestones.map((m) => (
-                  <li
-                    key={m.id}
-                    className="rounded-lg border border-slate-200 p-3 dark:border-slate-800"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                        {m.title}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <StatusBadge value={m.status} />
-                        {canCreate && (
-                          <button
-                            type="button"
-                            aria-label={`Delete milestone ${m.title}`}
-                            disabled={deleteMilestoneMutation.isPending}
-                            onClick={() => deleteMilestoneMutation.mutate(m.id)}
-                            className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 focus:outline-none focus:ring-2 focus:ring-red-500 disabled:opacity-50 dark:hover:bg-red-950/40 dark:hover:text-red-400"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden={true} />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    {m.description && (
-                      <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                        {m.description}
-                      </p>
-                    )}
-                    {m.dueDate && (
-                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        Due {new Date(m.dueDate).toLocaleDateString()}
-                      </p>
-                    )}
-                  </li>
+        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+          <Panel aria-label="Project list" flush>
+            <div className="flex gap-2 border-b border-line p-3">
+              <SearchInput
+                label="Search projects"
+                value={url.get('q')}
+                onSearch={(q) => url.set({ q, project: '' })}
+                className="min-w-0 flex-1"
+              />
+              <Select
+                aria-label="Filter projects by status"
+                value={url.get('status')}
+                onChange={(e) => url.set({ status: e.target.value, project: '' })}
+              >
+                <option value="">Any status</option>
+                {PROJECT_STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    {humanize(s)}
+                  </option>
                 ))}
+              </Select>
+            </div>
+            {isPending ? (
+              <LoadingState label="Loading projects..." />
+            ) : projects.length === 0 ? (
+              isFiltered ? (
+                <EmptyState
+                  title="No projects match"
+                  description="Try a different name or status."
+                  action={
+                    <Button variant="secondary" onClick={() => url.set({ q: '', status: '' })}>
+                      Clear filters
+                    </Button>
+                  }
+                />
+              ) : (
+                <EmptyState
+                  title="No projects yet"
+                  description={
+                    canWrite
+                      ? 'Create a project to start adding tasks and milestones.'
+                      : 'Projects appear here when an owner or project manager creates one.'
+                  }
+                />
+              )
+            ) : (
+              <ul className="divide-y divide-line">
+                {projects.map((project) => {
+                  const isSelected = project.id === selected?.id;
+                  return (
+                    <li key={project.id}>
+                      <button
+                        type="button"
+                        aria-pressed={isSelected}
+                        onClick={() => url.set({ project: project.id, offset: url.get('offset') })}
+                        className={cx(
+                          'flex w-full items-center justify-between gap-3 px-4 py-3 text-left -outline-offset-2',
+                          isSelected ? 'bg-accent-soft' : 'hover:bg-sunken/60',
+                        )}
+                      >
+                        <span className="min-w-0 truncate font-medium">{project.name}</span>
+                        <StatusBadge value={project.status} />
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             )}
-          </section>
+            {data?.pagination && (
+              <Pagination
+                {...data.pagination}
+                noun="Project"
+                onChange={(offset) =>
+                  url.set({ offset: offset ? String(offset) : '', project: '' })
+                }
+              />
+            )}
+          </Panel>
+
+          {selected && orgId && (
+            <div className="min-w-0 space-y-6">
+              <Panel
+                title={selected.name}
+                actions={
+                  <div className="flex flex-wrap gap-2">
+                    <Link
+                      href={`/tasks?project=${selected.id}`}
+                      className={buttonClass('secondary', 'sm')}
+                    >
+                      Open tasks
+                    </Link>
+                    {canWrite && (
+                      <>
+                        <Button variant="secondary" size="sm" onClick={() => setDialog('edit')}>
+                          Edit
+                        </Button>
+                        <ConfirmButton
+                          title={`Delete ${selected.name}?`}
+                          message="Only an empty project can be deleted. If it has tasks or milestones, archive it instead."
+                          confirmLabel="Delete project"
+                          pending={remove.isPending}
+                          onConfirm={() => remove.mutate(selected.id)}
+                        >
+                          Delete
+                        </ConfirmButton>
+                      </>
+                    )}
+                  </div>
+                }
+              >
+                <p className="max-w-prose whitespace-pre-wrap break-words text-ink-2">
+                  {selected.description || 'No description'}
+                </p>
+                <p className="mt-3 text-xs text-ink-3">
+                  Created {formatDate(selected.createdAt)}, last changed{' '}
+                  {formatDate(selected.updatedAt)}
+                </p>
+              </Panel>
+              <Milestones
+                key={selected.id}
+                orgId={orgId}
+                projectId={selected.id}
+                canWrite={canWrite}
+              />
+            </div>
+          )}
         </div>
       )}
 
-      {modalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="create-project-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
-        >
-          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
-            <div className="mb-4 flex items-center justify-between">
-              <h2
-                id="create-project-title"
-                className="text-lg font-semibold text-slate-900 dark:text-slate-100"
-              >
-                Create Project
-              </h2>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                aria-label="Close modal"
-                className="rounded-md p-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <form onSubmit={handleCreate} className="space-y-4">
-              {formError && (
-                <div
-                  role="alert"
-                  className="rounded-md bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950/60 dark:text-red-200"
-                >
-                  {formError}
-                </div>
-              )}
-              <div>
-                <label
-                  htmlFor="project-name"
-                  className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-200"
-                >
-                  Project Name
-                </label>
-                <input
-                  id="project-name"
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Q3 Platform Modernization"
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                />
-              </div>
-              <div>
-                <label
-                  htmlFor="project-description"
-                  className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-200"
-                >
-                  Description
-                </label>
-                <textarea
-                  id="project-description"
-                  rows={3}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Optional scope and goals..."
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                />
-              </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={createMutation.isPending}
-                  className="rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
-                >
-                  {createMutation.isPending ? 'Creating...' : 'Create Project'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {dialog && orgId && (
+        <ProjectDialog
+          orgId={orgId}
+          project={dialog === 'edit' ? selected : undefined}
+          onClose={() => setDialog(null)}
+          onSaved={(project) => {
+            setDialog(null);
+            url.set({ project: project.id });
+            void refreshProjects();
+          }}
+        />
       )}
     </div>
   );

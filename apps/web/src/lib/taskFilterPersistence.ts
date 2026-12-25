@@ -34,10 +34,7 @@ export function readSavedStatusFilter(orgId: string | undefined): TaskStatusFilt
   }
 }
 
-export function writeSavedStatusFilter(
-  orgId: string | undefined,
-  status: TaskStatusFilter,
-): void {
+export function writeSavedStatusFilter(orgId: string | undefined, status: TaskStatusFilter): void {
   if (typeof window === 'undefined' || !orgId) {
     return;
   }

@@ -11,7 +11,7 @@ import {
   verifyPassword,
 } from './auth.crypto.js';
 import { AuthRepository, toSafeUserDto } from './auth.repository.js';
-import type { LoginBody, RegisterBody, SafeUserDto } from './auth.schemas.js';
+import type { LoginBody, RegisterBody, SafeUserDto, UpdateProfileBody } from './auth.schemas.js';
 
 export interface RequestMeta {
   requestId: string;
@@ -323,6 +323,29 @@ export class AuthService {
         ipAddress: meta.ipAddress,
       });
       return { revokedCount };
+    });
+  }
+
+  public async updateProfile(
+    userId: string,
+    input: UpdateProfileBody,
+    meta: RequestMeta,
+  ): Promise<SafeUserDto> {
+    return this.dbPools.appDb.withUserTx(userId, async (client) => {
+      const updated = await this.repo.updateFullName(client, userId, input.fullName);
+      if (!updated) {
+        throw new ForbiddenError('Account is inactive', 'ACCOUNT_INACTIVE');
+      }
+      await this.repo.writePlatformAuditLog(client, {
+        actorId: userId,
+        action: 'USER_PROFILE_UPDATED',
+        resourceType: 'user',
+        resourceId: userId,
+        metadata: { fields: ['fullName'] },
+        correlationId: meta.requestId,
+        ipAddress: meta.ipAddress,
+      });
+      return toSafeUserDto(updated);
     });
   }
 

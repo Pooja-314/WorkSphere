@@ -3,12 +3,83 @@
 @tailwind utilities;
 
 @layer base {
+  :root {
+    color-scheme: light;
+    --canvas: 246 246 244;
+    --surface: 255 255 255;
+    --sunken: 238 238 235;
+    --line: 223 223 218;
+    --line-strong: 140 141 134;
+    --ink: 27 28 26;
+    --ink-2: 74 76 72;
+    --ink-3: 100 102 97;
+    --accent: 11 92 104;
+    --accent-soft: 223 238 239;
+    --ok: 28 102 60;
+    --ok-soft: 222 239 227;
+    --info: 35 86 154;
+    --info-soft: 225 234 247;
+    --warn: 128 77 4;
+    --warn-soft: 250 237 211;
+    --bad: 163 40 33;
+    --bad-soft: 251 229 226;
+  }
+
+  .dark {
+    color-scheme: dark;
+    --canvas: 19 20 19;
+    --surface: 27 28 27;
+    --sunken: 37 39 37;
+    --line: 52 54 51;
+    --line-strong: 116 119 114;
+    --ink: 236 237 233;
+    --ink-2: 186 189 183;
+    --ink-3: 152 155 149;
+    --accent: 118 201 209;
+    --accent-soft: 27 53 57;
+    --ok: 128 206 156;
+    --ok-soft: 27 52 37;
+    --info: 143 184 241;
+    --info-soft: 30 46 70;
+    --warn: 231 183 99;
+    --warn-soft: 60 46 21;
+    --bad: 245 148 138;
+    --bad-soft: 71 34 31;
+  }
+
   html,
   body {
+    overflow-wrap: break-word; /* a long name never pushes past its panel */
     height: 100%;
+    overflow-x: clip;
+  }
+
+  /* A modal is open: the page behind it stays put */
+  html:has(dialog:modal) {
+    overflow: hidden;
   }
 
   body {
-    @apply bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100;
+    @apply bg-canvas font-sans text-sm text-ink antialiased;
+    font-variant-numeric: tabular-nums;
+  }
+
+  :focus-visible {
+    outline: 2px solid rgb(var(--accent));
+    outline-offset: 2px;
+  }
+
+  dialog::backdrop {
+    background: rgb(0 0 0 / 0.45);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
   }
 }

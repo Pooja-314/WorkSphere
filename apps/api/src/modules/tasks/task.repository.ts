@@ -1,7 +1,8 @@
 import type { PoolClient } from 'pg';
+import { escapeLikePattern } from '../../db/like.js';
 import type {
   ListTaskActivitiesQuery,
-  ListTasksQuery,
+  ListOrgTasksQuery,
   TaskActivityDto,
   TaskDto,
   TaskPriority,
@@ -132,6 +133,16 @@ const TASK_SELECT_COLUMNS = `
   id, organization_id, project_id, milestone_id, parent_task_id, assignee_id,
   title, description, status, priority, due_date, version, created_at, updated_at
 `;
+
+/** Allowlisted columns: request input selects a key, never SQL text. Enums sort by declared order. */
+const TASK_SORT_COLUMNS: Readonly<Record<ListOrgTasksQuery['sort'], string>> = {
+  dueDate: 'due_date',
+  priority: 'priority',
+  status: 'status',
+  title: 'lower(title)',
+  createdAt: 'created_at',
+  updatedAt: 'updated_at',
+};
 
 export class TaskRepository {
   public async projectExistsInOrg(
@@ -333,14 +344,24 @@ export class TaskRepository {
     return row;
   }
 
-  public async listProjectTasks(
+  public async listTasks(
     client: PoolClient,
     organizationId: string,
-    projectId: string,
-    query: ListTasksQuery,
+    query: ListOrgTasksQuery,
   ): Promise<{ rows: TaskRow[]; total: number }> {
-    const conditions: string[] = ['organization_id = $1', 'project_id = $2'];
-    const params: unknown[] = [organizationId, projectId];
+    const conditions: string[] = ['organization_id = $1'];
+    const params: unknown[] = [organizationId];
+
+    if (query.projectId !== undefined) {
+      params.push(query.projectId);
+      conditions.push(`project_id = $${params.length}`);
+    }
+    if (query.state !== undefined) {
+      conditions.push(`status <> 'DONE'`);
+      if (query.state === 'overdue') {
+        conditions.push('due_date < now()');
+      }
+    }
 
     if (query.status !== undefined) {
       params.push(query.status);
@@ -371,7 +392,7 @@ export class TaskRepository {
       conditions.push(`due_date >= $${params.length}`);
     }
     if (query.search !== undefined) {
-      params.push(`%${query.search}%`);
+      params.push(`%${escapeLikePattern(query.search)}%`);
       conditions.push(`title ILIKE $${params.length}`);
     }
 
@@ -393,7 +414,8 @@ export class TaskRepository {
       `SELECT ${TASK_SELECT_COLUMNS}
        FROM public.tasks
        WHERE ${whereClause}
-       ORDER BY due_date ASC NULLS LAST, created_at DESC, id ASC
+       ORDER BY ${TASK_SORT_COLUMNS[query.sort]} ${query.order === 'desc' ? 'DESC' : 'ASC'} NULLS LAST,
+                created_at DESC, id ASC
        LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
       listParams,
     );

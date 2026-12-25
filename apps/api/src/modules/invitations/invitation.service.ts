@@ -41,6 +41,11 @@ export class InvitationService {
     this.repo = repo ?? new InvitationRepository();
   }
 
+  /** False when this server only keeps mail in memory. */
+  public get sendsEmail(): boolean {
+    return this.mailer.delivers;
+  }
+
   public async createInvitation(
     tenant: TenantContext,
     input: CreateInvitationBody,
@@ -90,6 +95,14 @@ export class InvitationService {
           },
           correlationId: meta.requestId,
           ipAddress: meta.ipAddress,
+        });
+
+        await this.repo.insertMemberEvent(client, {
+          organizationId: tenant.organizationId,
+          eventType: 'member.invited',
+          invitationId: created.id,
+          payload: { email: created.email, role: created.role, invitedById: tenant.userId },
+          correlationId: meta.requestId,
         });
 
         const dto = toSafeInvitationDto(created);
@@ -307,6 +320,14 @@ export class InvitationService {
             },
             correlationId: meta.requestId,
             ipAddress: meta.ipAddress,
+          });
+
+          await this.repo.insertMemberEvent(client, {
+            organizationId: locked.organization_id,
+            eventType: 'member.joined',
+            invitationId: locked.id,
+            payload: { userId, email: locked.email, role: locked.role },
+            correlationId: meta.requestId,
           });
 
           return toAcceptedMembershipDto(membership);

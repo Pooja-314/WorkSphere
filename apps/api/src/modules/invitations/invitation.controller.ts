@@ -29,6 +29,7 @@ export class InvitationController {
       );
       res.status(201).json({
         invitation,
+        emailSent: this.invitationService.sendsEmail,
         requestId: req.requestId,
       });
     } catch (error) {

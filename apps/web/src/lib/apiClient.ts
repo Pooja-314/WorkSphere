@@ -1,4 +1,5 @@
 import type { ApiErrorPayload } from '@worksphere/shared-types';
+import type { SafeUser } from './types';
 
 export const DEFAULT_API_URL = 'http://localhost:4000/api/v1';
 
@@ -43,6 +44,7 @@ export function isConcurrencyConflict(error: unknown): error is ApiError {
 export interface ApiRequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
+  rawBody?: BodyInit;
   headers?: Record<string, string>;
   signal?: AbortSignal;
   skipAuthRefresh?: boolean;
@@ -51,6 +53,11 @@ export interface ApiRequestOptions {
 export interface ApiResponseMeta {
   requestId: string | null;
   status: number;
+}
+
+export interface AuthSession {
+  user: SafeUser;
+  accessToken: string;
 }
 
 const NO_REFRESH_PATHS = new Set([
@@ -63,7 +70,7 @@ const NO_REFRESH_PATHS = new Set([
 export class ApiClient {
   private accessToken: string | null = null;
   private lastRequestId: string | null = null;
-  private refreshInFlight: Promise<string | null> | null = null;
+  private refreshInFlight: Promise<AuthSession | null> | null = null;
   private onUnauthorizedCallback: (() => void) | null = null;
   private readonly baseUrl: string;
 
@@ -88,40 +95,87 @@ export class ApiClient {
   }
 
   /**
-   * Public single-flight refresh helper shared by REST and SSE clients so
-   * concurrent 401 responses invoke `/auth/refresh` at most once.
+   * Renews the session from the refresh cookie. Resolves to null only when the
+   * server says the session is over; a network or server failure throws, so a
+   * dropped connection never signs anyone out.
    */
+  public renewSession(): Promise<AuthSession | null> {
+    this.refreshInFlight ??= this.withCrossTabLock(() => this.postRefresh()).finally(() => {
+      this.refreshInFlight = null;
+    });
+    return this.refreshInFlight;
+  }
+
+  /** Shared by the SSE client, which retries by itself on a null result. */
   public async refreshAccessToken(): Promise<string | null> {
-    const refreshedToken = await this.tryRefreshAccessToken();
-    if (!refreshedToken) {
-      this.accessToken = null;
-      this.onUnauthorizedCallback?.();
+    try {
+      const session = await this.renewSession();
+      if (!session) {
+        this.endSession();
+      }
+      return session?.accessToken ?? null;
+    } catch {
+      return null;
     }
-    return refreshedToken;
   }
 
   public async request<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
+    return this.parseResponse<T>(await this.fetchWithRenewal(path, options));
+  }
+
+  /** Sends a file as the raw request body. */
+  public async uploadFile<T>(path: string, file: File): Promise<T> {
+    return this.parseResponse<T>(
+      await this.fetchWithRenewal(path, {
+        method: 'POST',
+        rawBody: file,
+        headers: {
+          'Content-Type': file.type || 'application/octet-stream',
+          // Headers only carry Latin characters, so the name travels encoded
+          'X-File-Name': encodeURIComponent(file.name),
+        },
+      }),
+    );
+  }
+
+  public async downloadBlob(path: string): Promise<Blob> {
+    const response = await this.fetchWithRenewal(path, { headers: { Accept: '*/*' } });
+    if (!response.ok) {
+      await this.parseResponse(response);
+    }
+    return response.blob();
+  }
+
+  private async fetchWithRenewal(path: string, options: ApiRequestOptions): Promise<Response> {
     const normalizedPath = path.startsWith('/') ? path : `/${path}`;
     const response = await this.executeFetch(normalizedPath, options);
-
     if (
-      response.status === 401 &&
-      !options.skipAuthRefresh &&
-      !NO_REFRESH_PATHS.has(normalizedPath)
+      response.status !== 401 ||
+      options.skipAuthRefresh ||
+      NO_REFRESH_PATHS.has(normalizedPath)
     ) {
-      const refreshedToken = await this.tryRefreshAccessToken();
-      if (refreshedToken) {
-        const retryResponse = await this.executeFetch(normalizedPath, {
-          ...options,
-          skipAuthRefresh: true,
-        });
-        return this.parseResponse<T>(retryResponse);
-      }
-      this.accessToken = null;
-      this.onUnauthorizedCallback?.();
+      return response;
     }
+    const session = await this.renewSession();
+    if (session) {
+      return this.executeFetch(normalizedPath, options);
+    }
+    this.endSession();
+    return response;
+  }
 
-    return this.parseResponse<T>(response);
+  private endSession(): void {
+    this.accessToken = null;
+    this.onUnauthorizedCallback?.();
+  }
+
+  /**
+   * Refresh tokens are single use and shared by every tab. Two tabs renewing at
+   * once would look like token theft and end the session, so tabs take turns.
+   */
+  private withCrossTabLock<T>(task: () => Promise<T>): Promise<T> {
+    const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+    return locks ? (locks.request('worksphere:refresh', task) as Promise<T>) : task();
   }
 
   private async executeFetch(path: string, options: ApiRequestOptions): Promise<Response> {
@@ -138,11 +192,12 @@ export class ApiClient {
       headers.Authorization = `Bearer ${this.accessToken}`;
     }
 
-    const res = await fetch(`${this.baseUrl}${path}`, {
+    const res = await this.send(`${this.baseUrl}${path}`, {
       method: options.method ?? 'GET',
       credentials: 'include',
       headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      body:
+        options.rawBody ?? (options.body !== undefined ? JSON.stringify(options.body) : undefined),
       signal: options.signal,
     });
 
@@ -154,39 +209,32 @@ export class ApiClient {
     return res;
   }
 
-  private async tryRefreshAccessToken(): Promise<string | null> {
-    if (this.refreshInFlight) {
-      return this.refreshInFlight;
-    }
-
-    this.refreshInFlight = (async () => {
-      try {
-        const res = await fetch(`${this.baseUrl}/auth/refresh`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: { Accept: 'application/json' },
-        });
-        const headerRequestId = res.headers.get('X-Request-Id');
-        if (headerRequestId) {
-          this.lastRequestId = headerRequestId;
-        }
-        if (!res.ok) {
-          return null;
-        }
-        const data = (await res.json()) as { accessToken?: string };
-        if (typeof data.accessToken === 'string' && data.accessToken.length > 0) {
-          this.accessToken = data.accessToken;
-          return data.accessToken;
-        }
-        return null;
-      } catch {
-        return null;
-      } finally {
-        this.refreshInFlight = null;
+  private async send(url: string, init: RequestInit): Promise<Response> {
+    try {
+      return await fetch(url, init);
+    } catch (error) {
+      if (init.signal?.aborted) {
+        throw error;
       }
-    })();
+      throw new ApiError({
+        status: 0,
+        code: 'NETWORK_ERROR',
+        message: 'WorkSphere could not be reached. Check your connection and try again.',
+      });
+    }
+  }
 
-    return this.refreshInFlight;
+  private async postRefresh(): Promise<AuthSession | null> {
+    const response = await this.executeFetch('/auth/refresh', { method: 'POST' });
+    if (response.status === 401 || response.status === 403) {
+      return null;
+    }
+    const session = await this.parseResponse<AuthSession>(response);
+    if (!session?.accessToken) {
+      return null;
+    }
+    this.accessToken = session.accessToken;
+    return session;
   }
 
   private async parseResponse<T>(response: Response): Promise<T> {

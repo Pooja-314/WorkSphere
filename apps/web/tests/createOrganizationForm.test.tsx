@@ -47,9 +47,23 @@ function AuthCreateHarness() {
   );
 }
 
+const SESSION = {
+  user: {
+    id: '10000000-0000-4000-8000-000000000001',
+    email: 'founder@nova.test',
+    fullName: 'Nova Founder',
+    isPlatformAdmin: false,
+    isActive: true,
+    createdAt: '2026-12-09T00:00:00.000Z',
+  },
+  accessToken: 'jwt-token',
+};
+
 describe('CreateOrganizationForm & AuthProvider.createOrganization', () => {
   beforeEach(() => {
     pushMock.mockReset();
+    window.localStorage.clear();
+    vi.spyOn(apiClient, 'renewSession').mockResolvedValue(SESSION);
   });
 
   afterEach(() => {
@@ -110,13 +124,14 @@ describe('CreateOrganizationForm & AuthProvider.createOrganization', () => {
     await user.click(screen.getByRole('button', { name: /create organization/i }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/validation errors/i);
-    expect(screen.getByText(/organization name must be at least 2 characters/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/organization name must be at least 2 characters/i),
+    ).toBeInTheDocument();
     expect(
       screen.getByText(/slug must contain only lowercase letters, numbers, and hyphens/i),
     ).toBeInTheDocument();
 
-    // Only the initial /auth/refresh call should have been made
-    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(postSpy).not.toHaveBeenCalled();
     expect(pushMock).not.toHaveBeenCalled();
   });
 
@@ -134,19 +149,6 @@ describe('CreateOrganizationForm & AuthProvider.createOrganization', () => {
     };
 
     const postSpy = vi.spyOn(apiClient, 'post').mockImplementation(async (path) => {
-      if (path === '/auth/refresh') {
-        return {
-          user: {
-            id: '10000000-0000-4000-8000-000000000001',
-            email: 'founder@nova.test',
-            fullName: 'Nova Founder',
-            isPlatformAdmin: false,
-            isActive: true,
-            createdAt: '2026-12-09T00:00:00.000Z',
-          },
-          accessToken: 'jwt-token',
-        };
-      }
       if (path === '/organizations') {
         return { organization: createdOrg, requestId: 'req-1' };
       }
@@ -192,19 +194,6 @@ describe('CreateOrganizationForm & AuthProvider.createOrganization', () => {
     const user = userEvent.setup();
 
     vi.spyOn(apiClient, 'post').mockImplementation(async (path) => {
-      if (path === '/auth/refresh') {
-        return {
-          user: {
-            id: '10000000-0000-4000-8000-000000000001',
-            email: 'founder@nova.test',
-            fullName: 'Nova Founder',
-            isPlatformAdmin: false,
-            isActive: true,
-            createdAt: '2026-12-09T00:00:00.000Z',
-          },
-          accessToken: 'jwt-token',
-        };
-      }
       if (path === '/organizations') {
         throw new ApiError({
           status: 409,

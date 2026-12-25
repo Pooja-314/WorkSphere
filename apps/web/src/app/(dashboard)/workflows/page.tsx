@@ -2,20 +2,66 @@
 
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Power } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { z } from 'zod';
-import { EmptyState, ErrorState, LoadingState, StatusBadge } from '@/components/StateViews';
-import { apiClient, ApiError } from '@/lib/apiClient';
+import {
+  EmptyState,
+  ErrorState,
+  FormError,
+  LoadingState,
+  StatusBadge,
+} from '@/components/StateViews';
+import {
+  Button,
+  ConfirmButton,
+  cx,
+  Field,
+  Input,
+  PageHeader,
+  Pagination,
+  Panel,
+  Select,
+} from '@/components/ui';
+import { apiClient } from '@/lib/apiClient';
 import { useAuth } from '@/lib/authContext';
+import { errorMessage, formatDateTime, humanize } from '@/lib/format';
+import { useMembers, useProjectOptions } from '@/lib/queries';
 import { canReadWorkflows, canWriteWorkflows } from '@/lib/rbac';
-import type {
-  WorkflowActionType,
-  WorkflowExecutionDto,
-  WorkflowRuleDto,
-  WorkflowTriggerType,
+import { TASK_STATUSES } from '@/lib/taskFilterPersistence';
+import { toast } from '@/lib/toast';
+import {
+  TASK_PRIORITIES,
+  type PaginationMeta,
+  type WorkflowActionType,
+  type WorkflowExecutionDto,
+  type WorkflowRuleDto,
+  type WorkflowTriggerType,
 } from '@/lib/types';
+import { describeRule } from '@/lib/workflowText';
 
-const workflowFormSchema = z
+const PAGE_SIZE = 25;
+const RUNS_PAGE_SIZE = 10;
+
+const TRIGGERS: Record<WorkflowTriggerType, string> = {
+  TASK_CREATED: 'A task is created',
+  TASK_STATUS_CHANGED: 'A task changes status',
+  TASK_OVERDUE: 'A task becomes overdue',
+};
+const ACTIONS: Record<WorkflowActionType, string> = {
+  SEND_NOTIFICATION: 'Send a notification',
+  ASSIGN_USER: 'Assign the task',
+  DISPATCH_WEBHOOK: 'Call a web address',
+};
+
+const httpUrl = (value: string): boolean => {
+  try {
+    return ['http:', 'https:'].includes(new URL(value).protocol);
+  } catch {
+    return false;
+  }
+};
+
+const ruleSchema = z
   .object({
     name: z
       .string()
@@ -23,323 +69,409 @@ const workflowFormSchema = z
       .min(2, 'Rule name must be at least 2 characters')
       .max(120, 'Rule name must be at most 120 characters'),
     triggerType: z.enum(['TASK_CREATED', 'TASK_STATUS_CHANGED', 'TASK_OVERDUE']),
-    actionType: z.enum(['SEND_NOTIFICATION', 'DISPATCH_WEBHOOK']),
-    notifTitle: z.string().trim().max(150, 'Notification title must be at most 150 characters'),
-    notifBody: z.string().trim().max(1000, 'Notification body must be at most 1000 characters'),
+    status: z.string(),
+    priority: z.string(),
+    projectId: z.string(),
+    actionType: z.enum(['SEND_NOTIFICATION', 'ASSIGN_USER', 'DISPATCH_WEBHOOK']),
+    recipient: z.string(),
+    title: z.string().trim().max(200, 'Notification title must be at most 200 characters'),
+    body: z.string().trim().max(2000, 'Notification body must be at most 2000 characters'),
+    assigneeId: z.string(),
+    targetUrl: z.string().trim().max(500, 'The web address is too long'),
   })
   .superRefine((data, ctx) => {
+    const need = (ok: boolean, path: string, message: string) => {
+      if (!ok) ctx.addIssue({ code: 'custom', path: [path], message });
+    };
     if (data.actionType === 'SEND_NOTIFICATION') {
-      if (data.notifTitle.length < 1) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['notifTitle'],
-          message: 'Notification title is required',
-        });
-      }
-      if (data.notifBody.length < 1) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['notifBody'],
-          message: 'Notification body is required',
-        });
-      }
+      need(data.title.length > 0, 'title', 'Notification title is required');
+      need(data.body.length > 0, 'body', 'Notification body is required');
+    } else if (data.actionType === 'ASSIGN_USER') {
+      need(data.assigneeId !== '', 'assigneeId', 'Choose who the task goes to');
+    } else {
+      need(
+        httpUrl(data.targetUrl),
+        'targetUrl',
+        'Enter a full web address, starting with https://',
+      );
     }
   });
 
-type WorkflowFormValues = z.infer<typeof workflowFormSchema>;
-type WorkflowFieldErrors = Partial<Record<keyof WorkflowFormValues, string>>;
+type RuleForm = z.infer<typeof ruleSchema>;
+
+const EMPTY_FORM: RuleForm = {
+  name: '',
+  triggerType: 'TASK_STATUS_CHANGED',
+  status: '',
+  priority: '',
+  projectId: '',
+  actionType: 'SEND_NOTIFICATION',
+  recipient: '',
+  title: 'Task status updated',
+  body: 'A task you are assigned to has changed status.',
+  assigneeId: '',
+  targetUrl: '',
+};
+
+function toRequest(form: RuleForm) {
+  const statusField = form.triggerType === 'TASK_STATUS_CHANGED' ? 'newStatus' : 'status';
+  const rules = [
+    { field: statusField, value: form.status },
+    { field: 'priority', value: form.priority },
+    { field: 'projectId', value: form.projectId },
+  ]
+    .filter((rule) => rule.value)
+    .map((rule) => ({ ...rule, operator: 'eq' }));
+
+  const actionConfig =
+    form.actionType === 'SEND_NOTIFICATION'
+      ? {
+          ...(form.recipient ? { recipientUserId: form.recipient } : { notifyAssignee: true }),
+          title: form.title,
+          body: form.body,
+        }
+      : form.actionType === 'ASSIGN_USER'
+        ? { assigneeId: form.assigneeId }
+        : { targetUrl: form.targetUrl, eventName: 'workflow.triggered' };
+
+  return {
+    name: form.name,
+    triggerType: form.triggerType,
+    conditions: { match: 'ALL', rules },
+    actionType: form.actionType,
+    actionConfig,
+    isActive: true,
+  };
+}
+
+function RuleBuilder({ orgId }: { orgId: string }) {
+  const queryClient = useQueryClient();
+  const { activeMembers } = useMembers(orgId);
+  const { projects } = useProjectOptions(orgId);
+  const [form, setForm] = useState<RuleForm>(EMPTY_FORM);
+  const [errors, setErrors] = useState<Partial<Record<keyof RuleForm, string[]>>>({});
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const bind = <K extends keyof RuleForm>(key: K) => ({
+    value: form[key],
+    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
+      setForm((prev) => ({ ...prev, [key]: e.target.value })),
+  });
+
+  const create = useMutation({
+    mutationFn: (values: RuleForm) =>
+      apiClient.post(`/organizations/${orgId}/workflows`, toRequest(values)),
+    onSuccess: async () => {
+      setForm(EMPTY_FORM);
+      toast.success('Rule created. It is on.');
+      await queryClient.invalidateQueries({ queryKey: ['workflows', orgId] });
+    },
+    onError: (err) => setFormError(errorMessage(err, 'Failed to create workflow rule')),
+  });
+
+  const people = activeMembers.map((m) => (
+    <option key={m.userId} value={m.userId}>
+      {m.fullName}
+    </option>
+  ));
+
+  return (
+    <Panel title="New rule">
+      <form
+        noValidate
+        className="space-y-5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const parsed = ruleSchema.safeParse(form);
+          setErrors(parsed.success ? {} : parsed.error.flatten().fieldErrors);
+          setFormError(null);
+          if (parsed.success) create.mutate(parsed.data);
+        }}
+      >
+        <Field label="Workflow rule name" error={errors.name?.[0]} className="max-w-md">
+          <Input maxLength={120} {...bind('name')} />
+        </Field>
+
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <Field label="Trigger type">
+            <Select className="w-full" {...bind('triggerType')}>
+              {Object.entries(TRIGGERS).map(([value, text]) => (
+                <option key={value} value={value}>
+                  {text}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field
+            label={
+              form.triggerType === 'TASK_STATUS_CHANGED' ? 'Only to status' : 'Only with status'
+            }
+          >
+            <Select className="w-full" {...bind('status')}>
+              <option value="">Any status</option>
+              {TASK_STATUSES.map((s) => (
+                <option key={s} value={s}>
+                  {humanize(s)}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Only with priority">
+            <Select className="w-full" {...bind('priority')}>
+              <option value="">Any priority</option>
+              {TASK_PRIORITIES.map((p) => (
+                <option key={p} value={p}>
+                  {humanize(p)}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Only in project">
+            <Select className="w-full" {...bind('projectId')}>
+              <option value="">Any project</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <Field label="Action type">
+            <Select className="w-full" {...bind('actionType')}>
+              {Object.entries(ACTIONS).map(([value, text]) => (
+                <option key={value} value={value}>
+                  {text}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          {form.actionType === 'SEND_NOTIFICATION' && (
+            <>
+              <Field label="Send to">
+                <Select className="w-full" {...bind('recipient')}>
+                  <option value="">Whoever has the task</option>
+                  {people}
+                </Select>
+              </Field>
+              <Field label="Notification title" error={errors.title?.[0]}>
+                <Input maxLength={200} {...bind('title')} />
+              </Field>
+              <Field label="Notification body" error={errors.body?.[0]}>
+                <Input maxLength={2000} {...bind('body')} />
+              </Field>
+            </>
+          )}
+          {form.actionType === 'ASSIGN_USER' && (
+            <Field label="Assign to" error={errors.assigneeId?.[0]}>
+              <Select className="w-full" {...bind('assigneeId')}>
+                <option value="">Choose a person</option>
+                {people}
+              </Select>
+            </Field>
+          )}
+          {form.actionType === 'DISPATCH_WEBHOOK' && (
+            <Field
+              label="Web address"
+              error={errors.targetUrl?.[0]}
+              hint="Gets the task as JSON. Sent once and not signed. For signed deliveries with retries, use Webhooks."
+              className="sm:col-span-1 xl:col-span-3"
+            >
+              <Input type="url" maxLength={500} {...bind('targetUrl')} />
+            </Field>
+          )}
+        </div>
+        <FormError>{formError}</FormError>
+        <Button type="submit" pending={create.isPending}>
+          <Plus className="h-4 w-4" aria-hidden={true} />
+          Create rule
+        </Button>
+      </form>
+    </Panel>
+  );
+}
+
+function RunHistory({ orgId, rule }: { orgId: string; rule: WorkflowRuleDto }) {
+  const [offset, setOffset] = useState(0);
+  const { data, isPending, error, refetch } = useQuery({
+    queryKey: ['workflow-executions', orgId, rule.id, offset],
+    queryFn: () =>
+      apiClient.get<{ executions: WorkflowExecutionDto[]; pagination?: PaginationMeta }>(
+        `/organizations/${orgId}/workflows/${rule.id}/executions?limit=${RUNS_PAGE_SIZE}&offset=${offset}`,
+      ),
+  });
+  const runs = data?.executions ?? [];
+  return (
+    <Panel title="Runs" description={rule.name} aria-label="Workflow execution history" flush>
+      {isPending ? (
+        <LoadingState label="Loading runs..." rows={3} />
+      ) : error ? (
+        <div className="p-4">
+          <ErrorState
+            message={errorMessage(error, 'Failed to load runs')}
+            onRetry={() => void refetch()}
+          />
+        </div>
+      ) : runs.length === 0 ? (
+        <EmptyState
+          title="Not run yet"
+          description="Each time this rule runs, the result shows here."
+        />
+      ) : (
+        <ul className="divide-y divide-line">
+          {runs.map((run) => (
+            <li key={run.id} className="px-4 py-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <StatusBadge value={run.status} />
+                <span className="text-xs text-ink-3">{formatDateTime(run.createdAt)}</span>
+              </div>
+              {run.errorMessage && (
+                <p className="mt-1 break-words text-xs text-bad">{run.errorMessage}</p>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {data?.pagination && <Pagination {...data.pagination} onChange={setOffset} noun="Run" />}
+    </Panel>
+  );
+}
 
 export default function WorkflowsPage() {
   const { activeOrganization, activeRole } = useAuth();
   const orgId = activeOrganization?.id;
   const queryClient = useQueryClient();
-
   const [selectedRuleId, setSelectedRuleId] = useState<string | null>(null);
-  const [name, setName] = useState('');
-  const [triggerType, setTriggerType] = useState<WorkflowTriggerType>('TASK_STATUS_CHANGED');
-  const [actionType, setActionType] = useState<WorkflowActionType>('SEND_NOTIFICATION');
-  const [notifTitle, setNotifTitle] = useState('Task status updated');
-  const [notifBody, setNotifBody] = useState('A workflow rule was triggered.');
-  const [fieldErrors, setFieldErrors] = useState<WorkflowFieldErrors>({});
-  const [formError, setFormError] = useState<string | null>(null);
-
+  const [offset, setOffset] = useState(0);
   const canRead = canReadWorkflows(activeRole);
   const canWrite = canWriteWorkflows(activeRole);
+  const { nameOf } = useMembers(orgId);
+  const { names: projectNames } = useProjectOptions(orgId);
 
-  const {
-    data: workflowsRes,
-    isLoading,
-    error,
-    refetch,
-  } = useQuery({
-    queryKey: ['workflows', orgId],
+  const { data, isPending, error, refetch } = useQuery({
+    queryKey: ['workflows', orgId, offset],
     queryFn: () =>
-      apiClient.get<{ workflows: WorkflowRuleDto[] }>(`/organizations/${orgId}/workflows?limit=50`),
+      apiClient.get<{ workflows: WorkflowRuleDto[]; pagination?: PaginationMeta }>(
+        `/organizations/${orgId}/workflows?limit=${PAGE_SIZE}&offset=${offset}`,
+      ),
     enabled: Boolean(orgId && canRead),
   });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['workflows', orgId] });
 
-  const workflows = workflowsRes?.workflows ?? [];
-  const activeRuleId = selectedRuleId ?? workflows[0]?.id ?? null;
-
-  const { data: executionsRes, isLoading: execLoading } = useQuery({
-    queryKey: ['workflow-executions', orgId, activeRuleId],
-    queryFn: () =>
-      apiClient.get<{ executions: WorkflowExecutionDto[] }>(
-        `/organizations/${orgId}/workflows/${activeRuleId}/executions?limit=25`,
-      ),
-    enabled: Boolean(orgId && activeRuleId && canRead),
-  });
-
-  const createMutation = useMutation({
-    mutationFn: (values: WorkflowFormValues) =>
-      apiClient.post<{ workflow: WorkflowRuleDto }>(`/organizations/${orgId}/workflows`, {
-        name: values.name,
-        triggerType: values.triggerType,
-        conditions: { match: 'ALL', rules: [] },
-        actionType: values.actionType,
-        actionConfig:
-          values.actionType === 'SEND_NOTIFICATION'
-            ? {
-                notifyAssignee: true,
-                title: values.notifTitle,
-                body: values.notifBody,
-                sendEmail: false,
-              }
-            : { targetUrl: 'https://example.com/webhook', eventName: 'workflow.triggered' },
-        isActive: true,
-      }),
-    onSuccess: async () => {
-      setName('');
-      setFieldErrors({});
-      setFormError(null);
-      await queryClient.invalidateQueries({ queryKey: ['workflows', orgId] });
-    },
-    onError: (err) => {
-      setFormError(err instanceof ApiError ? err.message : 'Failed to create workflow rule');
-    },
-  });
-
-  const toggleMutation = useMutation({
+  const toggle = useMutation({
     mutationFn: (rule: WorkflowRuleDto) =>
-      apiClient.patch<{ workflow: WorkflowRuleDto }>(
-        `/organizations/${orgId}/workflows/${rule.id}`,
-        { isActive: !rule.isActive },
-      ),
+      apiClient.patch(`/organizations/${orgId}/workflows/${rule.id}`, { isActive: !rule.isActive }),
+    onSuccess: refresh,
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => apiClient.delete(`/organizations/${orgId}/workflows/${id}`),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['workflows', orgId] });
+      toast.success('Rule deleted.');
+      setOffset(0);
+      await refresh();
     },
   });
 
   if (!canRead) {
     return (
       <ErrorState
-        title="Access Restricted"
-        message="Workflow automation rules are visible to Organization Owners, Project Managers, and Auditors."
+        title="Access restricted"
+        message="Owners, project managers and auditors can see workflow rules."
       />
     );
   }
 
-  const handleCreate = (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const parsed = workflowFormSchema.safeParse({
-      name,
-      triggerType,
-      actionType,
-      notifTitle,
-      notifBody,
-    });
-    if (!parsed.success) {
-      const nextErrors: WorkflowFieldErrors = {};
-      for (const issue of parsed.error.issues) {
-        const key = issue.path[0] as keyof WorkflowFormValues | undefined;
-        if (key && !nextErrors[key]) {
-          nextErrors[key] = issue.message;
-        }
-      }
-      setFieldErrors(nextErrors);
-      setFormError(parsed.error.issues[0]?.message ?? 'Please fix the workflow form errors');
-      return;
-    }
-    setFieldErrors({});
-    setFormError(null);
-    createMutation.mutate(parsed.data);
-  };
+  const rules = data?.workflows ?? [];
+  const selected = rules.find((rule) => rule.id === selectedRuleId) ?? rules[0];
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-          Workflow Automation
-        </h1>
-        <p className="text-sm text-slate-600 dark:text-slate-400">
-          Event-driven automation rules executed asynchronously via the BullMQ worker.
-        </p>
-      </div>
+      <PageHeader
+        title="Workflows"
+        description="Rules that act on tasks by themselves, usually within a few seconds."
+      />
+      {canWrite && orgId && <RuleBuilder orgId={orgId} />}
 
-      {canWrite && (
-        <form
-          onSubmit={handleCreate}
-          noValidate
-          className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 md:grid-cols-4"
-        >
-          <input
-            type="text"
-            aria-label="Workflow rule name"
-            aria-invalid={Boolean(fieldErrors.name)}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Rule name (e.g. Notify on Done)"
-            className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-          />
-          <select
-            aria-label="Trigger type"
-            aria-invalid={Boolean(fieldErrors.triggerType)}
-            value={triggerType}
-            onChange={(e) => setTriggerType(e.target.value as WorkflowTriggerType)}
-            className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-          >
-            <option value="TASK_CREATED">TASK_CREATED</option>
-            <option value="TASK_STATUS_CHANGED">TASK_STATUS_CHANGED</option>
-            <option value="TASK_OVERDUE">TASK_OVERDUE</option>
-          </select>
-          <select
-            aria-label="Action type"
-            aria-invalid={Boolean(fieldErrors.actionType)}
-            value={actionType}
-            onChange={(e) => setActionType(e.target.value as WorkflowActionType)}
-            className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-          >
-            <option value="SEND_NOTIFICATION">SEND_NOTIFICATION</option>
-            <option value="DISPATCH_WEBHOOK">DISPATCH_WEBHOOK</option>
-          </select>
-          <button
-            type="submit"
-            disabled={createMutation.isPending}
-            className="inline-flex items-center justify-center gap-1.5 rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
-          >
-            <Plus className="h-4 w-4" aria-hidden={true} />
-            Create Rule
-          </button>
-          {actionType === 'SEND_NOTIFICATION' && (
-            <div className="grid gap-2 md:col-span-4 md:grid-cols-2">
-              <input
-                type="text"
-                aria-label="Notification title"
-                aria-invalid={Boolean(fieldErrors.notifTitle)}
-                value={notifTitle}
-                onChange={(e) => setNotifTitle(e.target.value)}
-                placeholder="Notification title"
-                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              />
-              <input
-                type="text"
-                aria-label="Notification body"
-                aria-invalid={Boolean(fieldErrors.notifBody)}
-                value={notifBody}
-                onChange={(e) => setNotifBody(e.target.value)}
-                placeholder="Notification body"
-                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              />
-            </div>
-          )}
-          {formError && (
-            <p role="alert" className="text-sm text-red-600 dark:text-red-400 md:col-span-4">
-              {formError}
-            </p>
-          )}
-        </form>
-      )}
-
-      {isLoading ? (
-        <LoadingState label="Loading workflow rules..." />
-      ) : error ? (
+      {error ? (
         <ErrorState
-          message={error instanceof Error ? error.message : 'Failed to load workflows'}
+          title="Rules could not be loaded"
+          message={errorMessage(error, 'Failed to load workflows')}
           onRetry={() => void refetch()}
         />
-      ) : workflows.length === 0 ? (
-        <EmptyState
-          title="No workflow rules configured"
-          description="Create an automation rule above to react to task lifecycle events."
-        />
       ) : (
-        <div className="grid gap-6 lg:grid-cols-3">
-          <div className="space-y-3 lg:col-span-2">
-            {workflows.map((rule) => (
-              <div
-                key={rule.id}
-                onClick={() => setSelectedRuleId(rule.id)}
-                className={`cursor-pointer rounded-xl border p-4 transition-colors ${
-                  rule.id === activeRuleId
-                    ? 'border-brand-500 bg-brand-50/40 dark:bg-brand-600/10'
-                    : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                      {rule.name}
-                    </h2>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      Trigger: <span className="font-mono">{rule.triggerType}</span> → Action:{' '}
-                      <span className="font-mono">{rule.actionType}</span>
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <StatusBadge value={rule.isActive ? 'ACTIVE' : 'ARCHIVED'} />
-                    {canWrite && (
+        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+          <Panel title="Rules" flush>
+            {isPending ? (
+              <LoadingState label="Loading workflow rules..." />
+            ) : rules.length === 0 ? (
+              <EmptyState
+                title="No rules yet"
+                description={
+                  canWrite
+                    ? 'For example: when a task becomes overdue, notify whoever has it.'
+                    : 'Rules created by owners and project managers show here.'
+                }
+              />
+            ) : (
+              <ul className="divide-y divide-line">
+                {rules.map((rule) => (
+                  <li
+                    key={rule.id}
+                    className={cx('px-4 py-3', rule.id === selected?.id && 'bg-accent-soft')}
+                  >
+                    <div className="flex items-start justify-between gap-3">
                       <button
                         type="button"
-                        aria-label={`${rule.isActive ? 'Disable' : 'Enable'} ${rule.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleMutation.mutate(rule);
-                        }}
-                        className="rounded-md border border-slate-300 p-1.5 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                        aria-pressed={rule.id === selected?.id}
+                        onClick={() => setSelectedRuleId(rule.id)}
+                        className="min-w-0 flex-1 rounded-sm text-left"
                       >
-                        <Power className="h-4 w-4" aria-hidden={true} />
+                        <span className="block break-words font-medium">{rule.name}</span>
+                        <span className="block break-words text-ink-2">
+                          {describeRule(rule, {
+                            person: nameOf,
+                            project: (id) => projectNames.get(id) ?? 'a deleted project',
+                          })}
+                        </span>
                       </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <section
-            aria-label="Workflow execution history"
-            className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
-          >
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Execution History
-            </h2>
-            {execLoading ? (
-              <p className="mt-4 text-sm text-slate-500">Loading executions...</p>
-            ) : (executionsRes?.executions?.length ?? 0) === 0 ? (
-              <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">
-                No executions recorded for this rule yet.
-              </p>
-            ) : (
-              <ul className="mt-4 space-y-2.5">
-                {executionsRes!.executions.map((ex) => (
-                  <li
-                    key={ex.id}
-                    className="rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800"
-                  >
-                    <div className="flex items-center justify-between">
-                      <StatusBadge value={ex.status} />
-                      <span className="text-slate-500">
-                        {new Date(ex.createdAt).toLocaleString()}
+                      <span className={rule.isActive ? 'text-ok' : 'text-ink-3'}>
+                        {rule.isActive ? 'On' : 'Off'}
                       </span>
                     </div>
-                    {ex.errorMessage && (
-                      <p className="mt-1.5 text-red-600 dark:text-red-400">{ex.errorMessage}</p>
+                    {canWrite && (
+                      <div className="mt-2 flex gap-2">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          aria-label={`Turn ${rule.isActive ? 'off' : 'on'} ${rule.name}`}
+                          disabled={toggle.isPending}
+                          onClick={() => toggle.mutate(rule)}
+                        >
+                          Turn {rule.isActive ? 'off' : 'on'}
+                        </Button>
+                        <ConfirmButton
+                          aria-label={`Delete rule ${rule.name}`}
+                          title={`Delete “${rule.name}”?`}
+                          message="The rule stops running and its run history is deleted with it. To pause it, turn it off instead."
+                          confirmLabel="Delete rule"
+                          disabled={remove.isPending}
+                          onConfirm={() => remove.mutate(rule.id)}
+                        >
+                          Delete
+                        </ConfirmButton>
+                      </div>
                     )}
                   </li>
                 ))}
               </ul>
             )}
-          </section>
+            {data?.pagination && (
+              <Pagination {...data.pagination} onChange={setOffset} noun="Rule" />
+            )}
+          </Panel>
+          {selected && orgId && <RunHistory key={selected.id} orgId={orgId} rule={selected} />}
         </div>
       )}
     </div>

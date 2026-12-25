@@ -201,6 +201,17 @@ describe('Phase 4 Batch 4D — Worker Outbound Webhooks, SSRF, Retries & Overdue
     const hostReq = capturedRequests.find((r) => r.url === hostPath);
     expect(hostReq?.headers.host).toBe(`hooks.worksphere.test:${serverPort}`);
 
+    // A lookup that fails is retried, unlike an address that is not allowed
+    const failedLookup = await sendSignedWebhookRequest({
+      url: 'http://hooks.worksphere.test/',
+      body: '{}',
+      headers: { 'X-WorkSphere-Event': 'task.created' },
+      timeoutMs: 2000,
+      ssrfOptions: { lookup: async () => Promise.reject(new Error('EAI_AGAIN')) },
+    }).catch((err: unknown) => err);
+    expect(failedLookup).toBeInstanceOf(Error);
+    expect(failedLookup).not.toBeInstanceOf(SsrfBlockedError);
+
     // 2. Hard wall-clock deadline aborts slow-loris receiver trickling bytes faster than idle timeout
     const startedAt = Date.now();
     await expect(

@@ -12,6 +12,10 @@ export function canWriteProjects(role: OrganizationRole | null): boolean {
   return role === 'OWNER' || role === 'PROJECT_MANAGER';
 }
 
+export function canManageTeams(role: OrganizationRole | null): boolean {
+  return role === 'OWNER' || role === 'PROJECT_MANAGER';
+}
+
 export function canWriteTasks(role: OrganizationRole | null): boolean {
   return role === 'OWNER' || role === 'PROJECT_MANAGER' || role === 'TEAM_MEMBER';
 }

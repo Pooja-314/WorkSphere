@@ -10,6 +10,7 @@ import { createTaskCommentsRouter } from '../comments/comment.routes.js';
 import { createTaskAttachmentsRouter } from '../attachments/attachment.routes.js';
 import {
   createTaskBodySchema,
+  listOrgTasksQuerySchema,
   listTaskActivitiesQuerySchema,
   listTasksQuerySchema,
   projectTasksParamsSchema,
@@ -76,6 +77,13 @@ export function createTasksRouter(
     permission: 'task:write',
   });
 
+  router.get(
+    '/',
+    authenticate,
+    requireTaskRead,
+    validateRequest({ query: listOrgTasksQuerySchema }),
+    controller.listOrgTasks,
+  );
   router.get(
     '/:taskId',
     authenticate,

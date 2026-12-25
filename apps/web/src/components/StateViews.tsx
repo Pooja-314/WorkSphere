@@ -1,17 +1,26 @@
 'use client';
 
 import React from 'react';
-import { AlertCircle, Inbox, Loader2 } from 'lucide-react';
+import { Button, cx } from '@/components/ui';
+import { humanize } from '@/lib/format';
 
-export function LoadingState({ label = 'Loading...' }: { label?: string }) {
+/** Grey rows in the shape of what is coming. The label is read out, not drawn. */
+export function LoadingState({
+  label = 'Loading...',
+  rows = 4,
+}: {
+  label?: string;
+  rows?: number;
+}) {
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="flex items-center justify-center gap-2.5 rounded-lg border border-slate-200 bg-white p-10 text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400"
-    >
-      <Loader2 className="h-4 w-4 animate-spin text-brand-500" aria-hidden={true} />
-      <span>{label}</span>
+    <div role="status" aria-live="polite" className="space-y-3 p-4">
+      <span className="sr-only">{label}</span>
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="flex animate-pulse items-center gap-4" aria-hidden="true">
+          <div className="h-4 flex-1 rounded-sm bg-sunken" />
+          <div className="h-4 w-20 rounded-sm bg-sunken" />
+        </div>
+      ))}
     </div>
   );
 }
@@ -26,10 +35,9 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white p-10 text-center dark:border-slate-700 dark:bg-slate-900">
-      <Inbox className="h-8 w-8 text-slate-400" aria-hidden={true} />
-      <h3 className="mt-3 text-sm font-semibold text-slate-900 dark:text-slate-100">{title}</h3>
-      <p className="mt-1 max-w-md text-sm text-slate-500 dark:text-slate-400">{description}</p>
+    <div className="px-4 py-10 text-center">
+      <h3 className="font-semibold text-ink">{title}</h3>
+      <p className="mx-auto mt-1 max-w-md text-ink-2">{description}</p>
       {action && <div className="mt-4">{action}</div>}
     </div>
   );
@@ -47,57 +55,71 @@ export function ErrorState({
   return (
     <div
       role="alert"
-      className="flex flex-col items-start justify-between gap-3 rounded-lg border border-red-300 bg-red-50 p-4 text-red-900 dark:border-red-800 dark:bg-red-950/50 dark:text-red-200 sm:flex-row sm:items-center"
+      className="flex flex-col items-start justify-between gap-3 rounded-lg border border-bad/40 bg-bad-soft p-4 text-bad sm:flex-row sm:items-center"
     >
-      <div className="flex items-start gap-2.5">
-        <AlertCircle
-          className="mt-0.5 h-5 w-5 shrink-0 text-red-600 dark:text-red-400"
-          aria-hidden={true}
-        />
-        <div>
-          <h3 className="text-sm font-semibold">{title}</h3>
-          <p className="text-sm opacity-90">{message}</p>
-        </div>
+      <div>
+        <h3 className="font-semibold">{title}</h3>
+        <p className="mt-0.5">{message}</p>
       </div>
       {onRetry && (
-        <button
-          type="button"
-          onClick={onRetry}
-          className="rounded-md bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-red-500"
-        >
+        <Button variant="secondary" size="sm" onClick={onRetry}>
           Retry
-        </button>
+        </Button>
       )}
     </div>
   );
 }
 
-const BADGE_STYLES: Record<string, string> = {
-  ACTIVE: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200',
-  DONE: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200',
-  SUCCEEDED: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200',
-  DELIVERED: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200',
-  COMPLETED: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200',
-  IN_PROGRESS: 'bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-200',
-  IN_REVIEW: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200',
-  RUNNING: 'bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-200',
-  PENDING: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200',
-  ON_HOLD: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200',
-  HIGH: 'bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200',
-  URGENT: 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200',
-  BLOCKED: 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200',
-  FAILED: 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200',
-  DEAD_LETTER: 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200',
+/** Error line inside a form. */
+export function FormError({ children }: { children: React.ReactNode }) {
+  return children ? (
+    <div role="alert" className="rounded bg-bad-soft px-3 py-2 font-medium text-bad">
+      {children}
+    </div>
+  ) : null;
+}
+
+const TONES = {
+  ok: 'bg-ok-soft text-ok',
+  info: 'bg-info-soft text-info',
+  accent: 'bg-accent-soft text-accent',
+  warn: 'bg-warn-soft text-warn',
+  bad: 'bg-bad-soft text-bad',
+  plain: 'bg-sunken text-ink-2',
+} as const;
+
+const BADGE_TONES: Record<string, keyof typeof TONES> = {
+  ACTIVE: 'ok',
+  DONE: 'ok',
+  SUCCEEDED: 'ok',
+  DELIVERED: 'ok',
+  COMPLETED: 'ok',
+  ACCEPTED: 'ok',
+  HEALTHY: 'ok',
+  IN_PROGRESS: 'info',
+  RUNNING: 'info',
+  OPEN: 'info',
+  IN_REVIEW: 'accent',
+  PENDING: 'warn',
+  ON_HOLD: 'warn',
+  HIGH: 'warn',
+  AT_RISK: 'warn',
+  URGENT: 'bad',
+  BLOCKED: 'bad',
+  FAILED: 'bad',
+  DEAD_LETTER: 'bad',
+  CRITICAL: 'bad',
 };
 
 export function StatusBadge({ value }: { value: string }) {
-  const cls =
-    BADGE_STYLES[value] ?? 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300';
   return (
     <span
-      className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${cls}`}
+      className={cx(
+        'inline-flex whitespace-nowrap rounded-sm px-2 py-0.5 text-xs font-medium',
+        TONES[BADGE_TONES[value] ?? 'plain'],
+      )}
     >
-      {value.replace(/_/g, ' ')}
+      {humanize(value)}
     </span>
   );
 }

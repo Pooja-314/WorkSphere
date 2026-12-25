@@ -5,6 +5,7 @@ import {
   SEED_IDS,
   apiLogin,
   authHeaders,
+  getSeedPassword,
   loginViaUi,
   uniqueTag,
 } from './helpers';
@@ -38,8 +39,8 @@ test.describe('1. Authentication', () => {
     page,
   }) => {
     await loginViaUi(page, SEED_EMAILS.alphaOwner);
-    await expect(page.getByText(/welcome back,/i)).toBeVisible();
-    await expect(page.getByTestId('active-role-badge')).toHaveText('OWNER');
+    await expect(page.getByRole('heading', { name: 'Acme Alpha' })).toBeVisible();
+    await expect(page.getByTestId('active-role-badge')).toHaveText('Owner');
   });
 
   test('refreshes session seamlessly across full page reload using HttpOnly refresh cookie', async ({
@@ -55,7 +56,7 @@ test.describe('1. Authentication', () => {
     ]);
     expect(refreshRes.status()).toBe(200);
     await expect(page).toHaveURL(/\/dashboard/);
-    await expect(page.getByTestId('active-role-badge')).toHaveText('OWNER');
+    await expect(page.getByTestId('active-role-badge')).toHaveText('Owner');
   });
 
   test('logs out and revokes access to protected dashboard routes', async ({ page }) => {
@@ -104,9 +105,9 @@ test.describe('2. Organization and RBAC', () => {
     page,
   }) => {
     await loginViaUi(page, SEED_EMAILS.alphaMember);
-    await expect(page.getByTestId('active-role-badge')).toHaveText('TEAM_MEMBER');
+    await expect(page.getByTestId('active-role-badge')).toHaveText('Team member');
 
-    await expect(page.getByRole('link', { name: /audit logs/i })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: /audit log/i })).toHaveCount(0);
     await expect(page.getByRole('link', { name: /webhooks/i })).toHaveCount(0);
     await expect(page.getByRole('link', { name: /workflows/i })).toHaveCount(0);
     await expect(page.getByRole('link', { name: /platform admin/i })).toHaveCount(0);
@@ -163,7 +164,7 @@ test.describe('3. Project Management', () => {
     try {
       await loginViaUi(page, SEED_EMAILS.alphaOwner);
       await page.goto('/projects');
-      await expect(page.getByRole('heading', { name: /projects/i })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
 
       await page.getByRole('button', { name: /new project/i }).click();
       await page.locator('#project-name').fill(projectName);
@@ -181,7 +182,7 @@ test.describe('3. Project Management', () => {
       const createdBody = (await createRes.json()) as { project: { id: string } };
       createdProjectId = createdBody.project.id;
 
-      await expect(page.getByText(projectName)).toBeVisible();
+      await expect(page.getByRole('heading', { name: projectName })).toBeVisible();
 
       // Create milestone via real API and verify UI renders it
       const msRes = await request.post(
@@ -194,8 +195,7 @@ test.describe('3. Project Management', () => {
       expect(msRes.status()).toBe(201);
 
       await page.reload();
-      await expect(page.getByText(projectName)).toBeVisible({ timeout: 10_000 });
-      await page.getByText(projectName).click();
+      await page.getByRole('button', { name: projectName }).click({ timeout: 10_000 });
       const milestonesSection = page.locator('section[aria-label="Project milestones"]');
       await expect(milestonesSection).toContainText(milestoneTitle, { timeout: 10_000 });
 
@@ -236,6 +236,7 @@ test.describe('4. Task Management', () => {
 
       await page.getByLabel('New task title').fill(taskTitle);
       await page.getByLabel('New task priority').selectOption('HIGH');
+      await page.getByLabel('New task project').selectOption(SEED_IDS.projects.alphaLaunch);
 
       const [createTaskRes] = await Promise.all([
         page.waitForResponse((r) => r.url().includes('/tasks') && r.request().method() === 'POST'),
@@ -248,7 +249,23 @@ test.describe('4. Task Management', () => {
       createdTaskId = createPayload.task.id;
       expect(createPayload.task.version).toBe(1);
 
-      await expect(page.getByText(taskTitle)).toBeVisible();
+      const row = page.locator('tr', { hasText: taskTitle });
+      await page.getByLabel('Search tasks').fill(taskTitle);
+      await expect(row).toBeVisible();
+
+      // From here the list this browser sees stays at version 2, whenever live updates arrive.
+      // Only reads are held back: every PATCH below goes to the real server.
+      let showVersion2!: (task: unknown) => void;
+      const version2 = new Promise((resolve) => (showVersion2 = resolve));
+      await page.route('**/organizations/*/tasks?**', async (route) =>
+        route.fulfill({
+          headers: {
+            'access-control-allow-origin': new URL(page.url()).origin,
+            'access-control-allow-credentials': 'true',
+          },
+          json: { tasks: [await version2], pagination: { total: 1, limit: 25, offset: 0 } },
+        }),
+      );
 
       // Update status via UI (v1 -> v2)
       const statusSelect = page.getByLabel(`Status for ${taskTitle}`);
@@ -259,8 +276,9 @@ test.describe('4. Task Management', () => {
         statusSelect.selectOption('IN_PROGRESS'),
       ]);
       expect(patchRes.status()).toBe(200);
-      const row = page.locator('tr', { hasText: taskTitle });
-      await expect(row).toContainText('v2');
+      showVersion2(((await patchRes.json()) as { task: unknown }).task);
+      await expect(statusSelect).toHaveValue('IN_PROGRESS');
+      await expect(statusSelect).toBeEnabled();
 
       // Assign task concurrently via real API (v2 -> v3), making the open browser UI stale at v2
       const assignRes = await request.patch(
@@ -290,9 +308,10 @@ test.describe('4. Task Management', () => {
       await expect(banner).toBeVisible();
       await expect(banner).toContainText('409 OPTIMISTIC_CONCURRENCY_CONFLICT');
 
-      // Click Reload latest and confirm version updates to v3
+      // Reload latest brings in the assignment made elsewhere
+      await page.unroute('**/organizations/*/tasks?**');
       await banner.getByRole('button', { name: /reload latest/i }).click();
-      await expect(row).toContainText('v3', { timeout: 10_000 });
+      await expect(row).toContainText('Alpha Team Member', { timeout: 10_000 });
     } finally {
       if (createdTaskId) {
         await request.delete(
@@ -430,7 +449,7 @@ test.describe('6. Notifications and Workflows', () => {
       ]);
       expect(createWfRes.status()).toBe(201);
       workflowId = ((await createWfRes.json()) as { workflow: { id: string } }).workflow.id;
-      await expect(page.getByText(ruleName)).toBeVisible();
+      await expect(page.getByRole('button', { name: ruleName }).first()).toBeVisible();
 
       // Create & update a task to fire TASK_STATUS_CHANGED
       const taskRes = await request.post(
@@ -448,7 +467,7 @@ test.describe('6. Notifications and Workflows', () => {
 
       // Verify notifications page loads and Mark all read is idempotent
       await page.goto('/notifications');
-      await expect(page.getByRole('heading', { name: /notifications/i })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Notifications', exact: true })).toBeVisible();
 
       const markAllRes1 = await request.post(
         `${API_BASE_URL}/organizations/${SEED_IDS.orgs.alpha}/notifications/read-all`,
@@ -521,7 +540,7 @@ test.describe('7. Webhooks', () => {
 
       // Verify one-time secret banner and endpoint rendering from items contract
       await expect(page.getByTestId('one-time-secret-banner')).toBeVisible();
-      await expect(page.getByText(endpointName)).toBeVisible();
+      await expect(page.getByRole('button', { name: endpointName }).first()).toBeVisible();
 
       // Verify real API pagination contracts for both endpoints and deliveries
       const listRes = await request.get(
@@ -559,6 +578,7 @@ test.describe('7. Webhooks', () => {
 
       // Delete via UI cleanup
       await page.getByLabel(`Delete ${endpointName}`).click();
+      await page.getByRole('button', { name: 'Delete endpoint' }).click();
       await expect(page.getByText(endpointName)).toHaveCount(0, { timeout: 10_000 });
       endpointId = null;
     } finally {
@@ -581,6 +601,8 @@ test.describe('8. Analytics Integration', () => {
     request,
   }) => {
     await loginViaUi(page, SEED_EMAILS.alphaOwner);
+    // The dashboard asks for the same figures, so leave it before listening
+    await page.goto('/profile');
 
     const [analyticsRes] = await Promise.all([
       page.waitForResponse(
@@ -601,7 +623,7 @@ test.describe('8. Analytics Integration', () => {
     await expect(page.getByTestId('metric-completion-rate')).toBeVisible();
     await expect(page.getByTestId('metric-velocity')).toBeVisible();
     await expect(page.getByTestId('metric-open-tasks')).toBeVisible();
-    await expect(page.getByText('Alpha Q1 Launch')).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Alpha Q1 Launch' })).toBeVisible();
 
     // Cross-tenant analytics endpoint MUST return 403
     const alphaAuth = await apiLogin(request, SEED_EMAILS.alphaOwner);
@@ -672,5 +694,86 @@ test.describe('9. Application Reliability', () => {
 
     await page.reload();
     await expect(page).toHaveURL(/\/login/, { timeout: 15_000 });
+  });
+});
+
+// =============================================================================
+// 10. Everyday flows
+// =============================================================================
+test.describe('10. Everyday flows', () => {
+  test('several tabs opened at once all stay signed in', async ({ page, context }) => {
+    await loginViaUi(page, SEED_EMAILS.alphaOwner);
+    const tabs = await Promise.all([1, 2, 3, 4].map(() => context.newPage()));
+    await Promise.all(tabs.map((tab) => tab.goto('/dashboard')));
+    for (const tab of tabs) {
+      await expect(tab.getByTestId('active-role-badge')).toHaveText('Owner', { timeout: 15_000 });
+    }
+    await page.reload();
+    await expect(page.getByTestId('active-role-badge')).toHaveText('Owner');
+  });
+
+  test('signing in returns to the page that was asked for', async ({ page }) => {
+    await page.goto('/tasks?state=overdue');
+    await expect(page).toHaveURL(/\/login\?next=/);
+    await page.getByLabel(/work email/i).fill(SEED_EMAILS.alphaOwner);
+    await page.getByLabel(/password/i).fill(getSeedPassword());
+    await page.getByRole('button', { name: /sign in/i }).click();
+    await expect(page).toHaveURL(/\/tasks\?state=overdue/);
+  });
+
+  test('a dropped connection shows a retry, not the sign-in page', async ({ page }) => {
+    await loginViaUi(page, SEED_EMAILS.alphaOwner);
+    await page.route('**/auth/refresh', (route) => route.abort());
+    await page.reload();
+    await expect(page.getByText('WorkSphere is not responding')).toBeVisible();
+    await page.unroute('**/auth/refresh');
+    await page.getByRole('button', { name: 'Retry' }).click();
+    await expect(page.getByTestId('active-role-badge')).toHaveText('Owner');
+  });
+
+  test('a task can be edited, given a file and closed with the keyboard', async ({ page }) => {
+    const title = uniqueTag('Edit');
+    await loginViaUi(page, SEED_EMAILS.alphaPm);
+    await page.goto('/tasks');
+    await page.getByLabel('New task title').fill(title);
+    await page.getByLabel('New task title').press('Enter');
+    await page.getByLabel('Search tasks').fill(title);
+    await page.getByRole('button', { name: title }).click();
+
+    const panel = page.getByRole('dialog', { name: 'Task details' });
+    await panel.getByLabel('Priority').selectOption('URGENT');
+    await expect(panel.getByText(/set the priority to Urgent/)).toBeVisible();
+    await panel.getByLabel('Due date').fill('2027-01-15');
+    await panel.getByLabel('Due date').blur();
+    await expect(panel.getByText(/set the due date/)).toBeVisible();
+    await panel.getByLabel('Upload attachment').setInputFiles({
+      name: 'नोट्स.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('hello'),
+    });
+    await expect(panel.getByText('नोट्स.txt')).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByRole('button', { name: title })).toBeVisible();
+  });
+
+  test('no page is wider than a phone', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await loginViaUi(page, SEED_EMAILS.alphaOwner);
+    for (const path of [
+      '/dashboard',
+      '/tasks',
+      '/projects',
+      '/analytics',
+      '/organization',
+      '/workflows',
+      '/webhooks',
+      '/audit',
+    ]) {
+      await page.goto(path);
+      await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+      expect(await page.evaluate(() => document.body.scrollWidth)).toBeLessThanOrEqual(375);
+    }
   });
 });

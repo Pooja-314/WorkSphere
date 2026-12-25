@@ -57,8 +57,10 @@ Generate all secrets locally with a CSPRNG (e.g., `openssl rand -hex 32`) and st
 - `STORAGE_FORCE_PATH_STYLE` (`true`)
 - `WEBHOOK_ENCRYPTION_KEYS` (`1:<32+-char-random-key>`)
 - `WEBHOOK_ENCRYPTION_ACTIVE_KEY_VERSION` (`1`)
-- `EMAIL_PROVIDER` (`memory`)
-- `EMAIL_FROM` (`noreply@worksphere.local`)
+- `EMAIL_PROVIDER` (`resend`; with `memory` nothing is delivered, so nobody can accept an invitation. Render Free blocks SMTP ports 25, 465 and 587.)
+- `RESEND_API_KEY` (from Resend)
+- `EMAIL_FROM` (an address on a domain verified with Resend)
+- `TRUST_PROXY_HOPS` (number of proxies in front of the API; see the note in section 4)
 
 ### `apps/analytics` (Render Free — Docker `apps/analytics/Dockerfile`)
 
@@ -76,7 +78,7 @@ Generate all secrets locally with a CSPRNG (e.g., `openssl rand -hex 32`) and st
 - `REDIS_URL` (Redis Cloud `redis://` URL)
 - `WEBHOOK_ENCRYPTION_KEYS` (must match `apps/api`)
 - `WEBHOOK_ENCRYPTION_ACTIVE_KEY_VERSION` (`1`)
-- `EMAIL_PROVIDER` (`memory`)
+- `EMAIL_PROVIDER` (`resend`, with the same `RESEND_API_KEY` and `EMAIL_FROM` as the API)
 - `OUTBOX_POLL_INTERVAL_MS` (`15000`)
 - `OVERDUE_SCAN_INTERVAL_MS` (`600000`)
 - `PORT` (`10000`)
@@ -166,4 +168,6 @@ Because `01-init-roles-supabase.sql` is idempotent (`ALTER ROLE ... PASSWORD`), 
 
 - **Cold Starts:** Render Free services spin down after 15 minutes of inactivity (~30–60s cold start). Before an evaluation demo, warm `GET /health` on `worksphere-api`, `worksphere-analytics`, and `worksphere-worker`.
 - **Supabase Pause:** Supabase Free pauses after 7 days of inactivity (1-click resume preserves all data).
+- **Rate Limits Behind Vercel:** Browser requests reach the API through Vercel and then Render's own proxies. With the default `TRUST_PROXY_HOPS=1` the API may see Vercel's address instead of the visitor's, so all visitors share one sign-in limit. Check a staging request log, then set the number of hops that yields the visitor's address. Never set it higher: clients could then fake their address.
+- **Upgrading:** Back up, run `npx prisma migrate deploy` as `worksphere_admin`, then deploy the new API and worker. Migration `202612240001` cannot be reversed once a member with comments or files has been removed.
 - **Manual Backups:** Take a `pg_dump` snapshot via `SUPABASE_POSTGRES_DIRECT_URL` before and after demo seeding.

@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { escapeLikePattern } from '../../db/like.js';
 import type {
   ListMilestonesQuery,
   ListProjectsQuery,
@@ -111,7 +112,7 @@ export class ProjectRepository {
       conditions.push(`team_id = $${values.length}`);
     }
     if (query.search) {
-      values.push(`%${query.search}%`);
+      values.push(`%${escapeLikePattern(query.search)}%`);
       conditions.push(`name ILIKE $${values.length}`);
     }
 

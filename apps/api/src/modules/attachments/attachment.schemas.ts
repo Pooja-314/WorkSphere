@@ -49,6 +49,18 @@ export interface AttachmentDto {
 }
 
 /**
+ * HTTP headers cannot carry most scripts, so clients percent-encode the name.
+ * A plain name that is not valid encoding ("100%.txt") is kept as sent.
+ */
+export function decodeFileNameHeader(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/**
  * Strips path separators, traversal segments, quotes, and control characters
  * from user-supplied filenames. The result is used ONLY for display and
  * `Content-Disposition`, never for object storage keys.

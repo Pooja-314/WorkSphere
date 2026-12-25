@@ -2,415 +2,422 @@
 
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { KeyRound, Plus, RotateCw, Trash2 } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { z } from 'zod';
-import { EmptyState, ErrorState, LoadingState, StatusBadge } from '@/components/StateViews';
-import { apiClient, ApiError } from '@/lib/apiClient';
+import {
+  EmptyState,
+  ErrorState,
+  FormError,
+  LoadingState,
+  StatusBadge,
+} from '@/components/StateViews';
+import {
+  Button,
+  ConfirmButton,
+  cx,
+  Field,
+  Input,
+  PageHeader,
+  Pagination,
+  Panel,
+} from '@/components/ui';
+import { apiClient } from '@/lib/apiClient';
 import { useAuth } from '@/lib/authContext';
+import { errorMessage, formatDateTime, humanize } from '@/lib/format';
 import { canReadWebhooks, canWriteWebhooks } from '@/lib/rbac';
+import { toast } from '@/lib/toast';
 import {
   SUPPORTED_WEBHOOK_EVENTS,
+  type PaginationMeta,
   type SupportedWebhookEvent,
   type WebhookDeliveryDto,
   type WebhookEndpointDto,
 } from '@/lib/types';
 
-const webhookFormSchema = z.object({
+const PAGE_SIZE = 25;
+const DELIVERIES_PAGE_SIZE = 10;
+
+const webhookSchema = z.object({
   name: z
     .string()
     .trim()
     .min(2, 'Webhook name must be at least 2 characters')
     .max(120, 'Webhook name must be at most 120 characters'),
-  targetUrl: z
+  url: z
     .string()
     .trim()
-    .url('Webhook target URL must be a valid http:// or https:// URL')
     .refine((value) => {
       try {
-        const parsed = new URL(value);
-        return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+        return ['http:', 'https:'].includes(new URL(value).protocol);
       } catch {
         return false;
       }
-    }, 'Webhook target URL must use http:// or https://'),
-  eventTypes: z.array(z.enum(SUPPORTED_WEBHOOK_EVENTS)).min(1, 'Select at least one webhook event'),
+    }, 'Enter a full web address, starting with https://'),
+  events: z.array(z.enum(SUPPORTED_WEBHOOK_EVENTS)).min(1, 'Select at least one event'),
 });
 
-type WebhookFormValues = z.infer<typeof webhookFormSchema>;
-type WebhookFieldErrors = Partial<Record<keyof WebhookFormValues, string>>;
+type SecretResponse = { signingSecret?: string };
+type DeliveryItem = WebhookDeliveryDto & {
+  eventType?: string;
+  attempts?: number;
+  httpStatus?: number | null;
+};
+
+function EndpointForm({ orgId, onSecret }: { orgId: string; onSecret: (secret: string) => void }) {
+  const queryClient = useQueryClient();
+  const [name, setName] = useState('');
+  const [url, setUrl] = useState('');
+  const [events, setEvents] = useState<SupportedWebhookEvent[]>(['task.created']);
+  const [errors, setErrors] = useState<Partial<Record<'name' | 'url' | 'events', string[]>>>({});
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const create = useMutation({
+    mutationFn: (values: z.infer<typeof webhookSchema>) =>
+      apiClient.post<SecretResponse>(`/organizations/${orgId}/webhooks`, {
+        name: values.name,
+        url: values.url,
+        subscribedEvents: values.events,
+        isActive: true,
+      }),
+    onSuccess: async (res) => {
+      setName('');
+      setUrl('');
+      if (res.signingSecret) onSecret(res.signingSecret);
+      await queryClient.invalidateQueries({ queryKey: ['webhooks', orgId] });
+    },
+    onError: (err) => setFormError(errorMessage(err, 'Failed to create webhook endpoint')),
+  });
+
+  return (
+    <Panel title="New endpoint">
+      <form
+        noValidate
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const parsed = webhookSchema.safeParse({ name, url, events });
+          setErrors(parsed.success ? {} : parsed.error.flatten().fieldErrors);
+          setFormError(null);
+          if (parsed.success) create.mutate(parsed.data);
+        }}
+      >
+        <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+          <Field label="Webhook name" error={errors.name?.[0]}>
+            <Input value={name} maxLength={120} onChange={(e) => setName(e.target.value)} />
+          </Field>
+          <Field label="Webhook target URL" error={errors.url?.[0]}>
+            <Input type="url" value={url} onChange={(e) => setUrl(e.target.value)} />
+          </Field>
+        </div>
+        <fieldset>
+          <legend className="mb-1 font-medium">Send when</legend>
+          <div className="grid grid-cols-2 gap-x-4 sm:grid-cols-4">
+            {SUPPORTED_WEBHOOK_EVENTS.map((event) => (
+              <label key={event} className="flex min-h-9 cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 accent-[rgb(var(--accent))]"
+                  checked={events.includes(event)}
+                  onChange={() =>
+                    setEvents((prev) =>
+                      prev.includes(event) ? prev.filter((e) => e !== event) : [...prev, event],
+                    )
+                  }
+                />
+                {humanize(event)}
+              </label>
+            ))}
+          </div>
+          {errors.events && <p className="text-xs font-medium text-bad">{errors.events[0]}</p>}
+        </fieldset>
+        <FormError>{formError}</FormError>
+        <Button type="submit" pending={create.isPending}>
+          <Plus className="h-4 w-4" aria-hidden={true} />
+          Add endpoint
+        </Button>
+      </form>
+    </Panel>
+  );
+}
+
+function SecretNotice({ secret, onDismiss }: { secret: string; onDismiss: () => void }) {
+  return (
+    <div
+      role="alert"
+      data-testid="one-time-secret-banner"
+      className="rounded-lg border border-warn/40 bg-warn-soft p-4"
+    >
+      <h2 className="font-semibold text-warn">Copy this signing secret now</h2>
+      <p className="mt-1 max-w-prose">
+        It is shown once. Your server uses it to check that a request really came from WorkSphere.
+      </p>
+      <code className="mt-3 block break-all rounded bg-surface px-3 py-2 font-mono">{secret}</code>
+      <div className="mt-3 flex gap-2">
+        <Button
+          size="sm"
+          onClick={() =>
+            navigator.clipboard.writeText(secret).then(
+              () => toast.success('Secret copied.'),
+              () => toast.error('Copying is blocked here. Select the text and copy it yourself.'),
+            )
+          }
+        >
+          Copy secret
+        </Button>
+        <Button size="sm" variant="secondary" onClick={onDismiss}>
+          I have saved it
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function Deliveries({
+  orgId,
+  endpoint,
+  canWrite,
+}: {
+  orgId: string;
+  endpoint: WebhookEndpointDto;
+  canWrite: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const [offset, setOffset] = useState(0);
+  const { data, isPending, error, refetch } = useQuery({
+    queryKey: ['webhook-deliveries', orgId, endpoint.id, offset],
+    queryFn: () =>
+      apiClient.get<{ items: DeliveryItem[] } & PaginationMeta>(
+        `/organizations/${orgId}/webhooks/${endpoint.id}/deliveries?limit=${DELIVERIES_PAGE_SIZE}&offset=${offset}`,
+      ),
+  });
+  const replay = useMutation({
+    mutationFn: (id: string) =>
+      apiClient.post(`/organizations/${orgId}/webhooks/deliveries/${id}/replay`),
+    onSuccess: async () => {
+      toast.success('Sending it again.');
+      await queryClient.invalidateQueries({ queryKey: ['webhook-deliveries', orgId, endpoint.id] });
+    },
+  });
+  const items = data?.items ?? [];
+
+  return (
+    <Panel
+      title="Deliveries"
+      description={endpoint.name}
+      aria-label="Webhook delivery history"
+      flush
+      actions={
+        <Button variant="secondary" size="sm" onClick={() => void refetch()}>
+          Refresh
+        </Button>
+      }
+    >
+      {isPending ? (
+        <LoadingState label="Loading deliveries..." rows={3} />
+      ) : error ? (
+        <div className="p-4">
+          <ErrorState
+            message={errorMessage(error, 'Failed to load deliveries')}
+            onRetry={() => void refetch()}
+          />
+        </div>
+      ) : items.length === 0 ? (
+        <EmptyState
+          title="Nothing sent yet"
+          description="Requests show here once a matching event happens."
+        />
+      ) : (
+        <ul className="divide-y divide-line">
+          {items.map((d) => {
+            const attempts = d.attempts ?? d.attemptCount;
+            const httpStatus = d.httpStatus ?? d.httpStatusCode;
+            return (
+              <li key={d.id} className="px-4 py-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="truncate font-medium">
+                    {humanize(d.eventType ?? d.eventName)}
+                  </span>
+                  <StatusBadge value={d.status} />
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-xs text-ink-3">
+                    {formatDateTime(d.createdAt)}, {attempts} {attempts === 1 ? 'try' : 'tries'}
+                    {httpStatus ? `, HTTP ${httpStatus}` : ''}
+                  </p>
+                  {canWrite && (d.status === 'FAILED' || d.status === 'DEAD_LETTER') && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={replay.isPending}
+                      onClick={() => replay.mutate(d.id)}
+                    >
+                      Send again
+                    </Button>
+                  )}
+                </div>
+                {d.lastError && d.status !== 'DELIVERED' && (
+                  <p className="mt-1 break-words text-xs text-bad">{d.lastError}</p>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {data && <Pagination {...data} onChange={setOffset} noun="Delivery" />}
+    </Panel>
+  );
+}
 
 export default function WebhooksPage() {
   const { activeOrganization, activeRole } = useAuth();
   const orgId = activeOrganization?.id;
   const queryClient = useQueryClient();
-
-  const [selectedEndpointId, setSelectedEndpointId] = useState<string | null>(null);
-  const [name, setName] = useState('');
-  const [url, setUrl] = useState('');
-  const [selectedEvents, setSelectedEvents] = useState<SupportedWebhookEvent[]>(['task.created']);
-  const [oneTimeSecret, setOneTimeSecret] = useState<string | null>(null);
-  const [fieldErrors, setFieldErrors] = useState<WebhookFieldErrors>({});
-  const [formError, setFormError] = useState<string | null>(null);
-
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [secret, setSecret] = useState<string | null>(null);
+  const [offset, setOffset] = useState(0);
   const canRead = canReadWebhooks(activeRole);
   const canWrite = canWriteWebhooks(activeRole);
 
-  const {
-    data: endpointsRes,
-    isLoading,
-    error,
-    refetch,
-  } = useQuery({
-    queryKey: ['webhooks', orgId],
+  const { data, isPending, error, refetch } = useQuery({
+    queryKey: ['webhooks', orgId, offset],
     queryFn: () =>
-      apiClient.get<{
-        items: WebhookEndpointDto[];
-        total: number;
-        limit: number;
-        offset: number;
-      }>(`/organizations/${orgId}/webhooks?limit=50`),
+      apiClient.get<{ items: WebhookEndpointDto[] } & PaginationMeta>(
+        `/organizations/${orgId}/webhooks?limit=${PAGE_SIZE}&offset=${offset}`,
+      ),
     enabled: Boolean(orgId && canRead),
   });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['webhooks', orgId] });
 
-  const endpoints = endpointsRes?.items ?? [];
-  const activeEndpointId = selectedEndpointId ?? endpoints[0]?.id ?? null;
-
-  type WebhookDeliveryListItem = WebhookDeliveryDto & {
-    eventType?: string;
-    attempts?: number;
-    httpStatus?: number | null;
-  };
-
-  const { data: deliveriesRes, isLoading: deliveriesLoading } = useQuery({
-    queryKey: ['webhook-deliveries', orgId, activeEndpointId],
-    queryFn: () =>
-      apiClient.get<{
-        items: WebhookDeliveryListItem[];
-        total: number;
-        limit: number;
-        offset: number;
-      }>(`/organizations/${orgId}/webhooks/${activeEndpointId}/deliveries?limit=25`),
-    enabled: Boolean(orgId && activeEndpointId && canRead),
+  const toggle = useMutation({
+    mutationFn: (endpoint: WebhookEndpointDto) =>
+      apiClient.patch(`/organizations/${orgId}/webhooks/${endpoint.id}`, {
+        isActive: !endpoint.isActive,
+      }),
+    onSuccess: refresh,
   });
-
-  const deliveries = deliveriesRes?.items ?? [];
-
-  const createMutation = useMutation({
-    mutationFn: (values: WebhookFormValues) =>
-      apiClient.post<{ endpoint: WebhookEndpointDto; signingSecret: string }>(
-        `/organizations/${orgId}/webhooks`,
-        {
-          name: values.name,
-          url: values.targetUrl,
-          subscribedEvents: values.eventTypes,
-          isActive: true,
-        },
-      ),
+  const rotate = useMutation({
+    mutationFn: (id: string) =>
+      apiClient.post<SecretResponse>(`/organizations/${orgId}/webhooks/${id}/rotate-secret`),
     onSuccess: async (res) => {
-      setName('');
-      setUrl('');
-      setFieldErrors({});
-      setFormError(null);
-      setOneTimeSecret(res.signingSecret ?? null);
-      await queryClient.invalidateQueries({ queryKey: ['webhooks', orgId] });
-    },
-    onError: (err) => {
-      setFormError(err instanceof ApiError ? err.message : 'Failed to create webhook endpoint');
+      setSecret(res.signingSecret ?? null);
+      window.scrollTo({ top: 0 });
+      await refresh();
     },
   });
-
-  const rotateMutation = useMutation({
-    mutationFn: (webhookId: string) =>
-      apiClient.post<{ endpoint: WebhookEndpointDto; signingSecret: string }>(
-        `/organizations/${orgId}/webhooks/${webhookId}/rotate-secret`,
-      ),
-    onSuccess: async (res) => {
-      setOneTimeSecret(res.signingSecret ?? null);
-      await queryClient.invalidateQueries({ queryKey: ['webhooks', orgId] });
-    },
-  });
-
-  const deleteMutation = useMutation({
-    mutationFn: (webhookId: string) =>
-      apiClient.delete(`/organizations/${orgId}/webhooks/${webhookId}`),
+  const remove = useMutation({
+    mutationFn: (id: string) => apiClient.delete(`/organizations/${orgId}/webhooks/${id}`),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['webhooks', orgId] });
-    },
-  });
-
-  const replayMutation = useMutation({
-    mutationFn: (deliveryId: string) =>
-      apiClient.post(`/organizations/${orgId}/webhooks/deliveries/${deliveryId}/replay`),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: ['webhook-deliveries', orgId, activeEndpointId],
-      });
+      toast.success('Endpoint deleted.');
+      setOffset(0);
+      await refresh();
     },
   });
 
   if (!canRead) {
     return (
       <ErrorState
-        title="Access Restricted"
-        message="Outbound webhook management requires OWNER, PROJECT_MANAGER, or AUDITOR role."
+        title="Access restricted"
+        message="Owners, project managers and auditors can see webhooks."
       />
     );
   }
 
-  const toggleEvent = (ev: SupportedWebhookEvent) => {
-    setSelectedEvents((prev) =>
-      prev.includes(ev) ? prev.filter((item) => item !== ev) : [...prev, ev],
-    );
-  };
-
-  const handleCreate = (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const parsed = webhookFormSchema.safeParse({
-      name,
-      targetUrl: url,
-      eventTypes: selectedEvents,
-    });
-    if (!parsed.success) {
-      const nextErrors: WebhookFieldErrors = {};
-      for (const issue of parsed.error.issues) {
-        const key = issue.path[0] as keyof WebhookFormValues | undefined;
-        if (key && !nextErrors[key]) {
-          nextErrors[key] = issue.message;
-        }
-      }
-      setFieldErrors(nextErrors);
-      setFormError(parsed.error.issues[0]?.message ?? 'Please fix the webhook form errors');
-      return;
-    }
-    setFieldErrors({});
-    setFormError(null);
-    createMutation.mutate(parsed.data);
-  };
+  const endpoints = data?.items ?? [];
+  const selected = endpoints.find((ep) => ep.id === selectedId) ?? endpoints[0];
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-            Outbound Webhooks
-          </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            HMAC-SHA256 signed webhook deliveries with SSRF protection and manual replay.
-          </p>
-        </div>
-        {!canWrite && (
-          <span className="rounded-full bg-slate-200 px-3 py-1 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-            Read-Only ({activeRole})
-          </span>
-        )}
-      </div>
+      <PageHeader
+        title="Webhooks"
+        description="Tell another system when something happens here. Every request is signed, and failed ones are tried again."
+        actions={!canWrite && <span className="text-ink-2">Read only</span>}
+      />
+      {secret && <SecretNotice secret={secret} onDismiss={() => setSecret(null)} />}
+      {canWrite && orgId && <EndpointForm orgId={orgId} onSecret={setSecret} />}
 
-      {oneTimeSecret && (
-        <div
-          role="alert"
-          data-testid="one-time-secret-banner"
-          className="rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-100"
-        >
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <h2 className="text-sm font-semibold">
-                One-Time Signing Secret — Copy Now (Will Not Be Shown Again)
-              </h2>
-              <code className="mt-2 block break-all rounded bg-emerald-100 px-3 py-2 font-mono text-xs dark:bg-emerald-900/70">
-                {oneTimeSecret}
-              </code>
-            </div>
-            <button
-              type="button"
-              onClick={() => setOneTimeSecret(null)}
-              className="rounded-md border border-emerald-400 px-2.5 py-1 text-xs font-medium hover:bg-emerald-100 dark:border-emerald-700 dark:hover:bg-emerald-900"
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
-
-      {canWrite && (
-        <form
-          onSubmit={handleCreate}
-          noValidate
-          className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
-        >
-          <div className="grid gap-3 md:grid-cols-3">
-            <input
-              type="text"
-              aria-label="Webhook name"
-              aria-invalid={Boolean(fieldErrors.name)}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Endpoint name (e.g. Slack Relay)"
-              className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-            />
-            <input
-              type="url"
-              aria-label="Webhook target URL"
-              aria-invalid={Boolean(fieldErrors.targetUrl)}
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://hooks.example.com/worksphere"
-              className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-            />
-            <button
-              type="submit"
-              disabled={createMutation.isPending}
-              className="inline-flex items-center justify-center gap-1.5 rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
-            >
-              <Plus className="h-4 w-4" aria-hidden={true} />
-              Add Endpoint
-            </button>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {SUPPORTED_WEBHOOK_EVENTS.map((ev) => {
-              const checked = selectedEvents.includes(ev);
-              return (
-                <label
-                  key={ev}
-                  className={`cursor-pointer rounded-full border px-2.5 py-1 text-xs font-medium ${
-                    checked
-                      ? 'border-brand-500 bg-brand-50 text-brand-700 dark:bg-brand-600/20 dark:text-brand-100'
-                      : 'border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-400'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => toggleEvent(ev)}
-                    className="sr-only"
-                  />
-                  {ev}
-                </label>
-              );
-            })}
-          </div>
-          {formError && (
-            <p role="alert" className="text-sm text-red-600 dark:text-red-400">
-              {formError}
-            </p>
-          )}
-        </form>
-      )}
-
-      {isLoading ? (
-        <LoadingState label="Loading webhook endpoints..." />
-      ) : error ? (
+      {error ? (
         <ErrorState
-          message={error instanceof Error ? error.message : 'Failed to load webhooks'}
+          title="Endpoints could not be loaded"
+          message={errorMessage(error, 'Failed to load webhooks')}
           onRetry={() => void refetch()}
         />
-      ) : endpoints.length === 0 ? (
-        <EmptyState
-          title="No webhook endpoints configured"
-          description="Register an HTTPS endpoint to receive signed event deliveries."
-        />
       ) : (
-        <div className="grid gap-6 lg:grid-cols-3">
-          <div className="space-y-3 lg:col-span-2">
-            {endpoints.map((ep) => (
-              <div
-                key={ep.id}
-                onClick={() => setSelectedEndpointId(ep.id)}
-                className={`cursor-pointer rounded-xl border p-4 transition-colors ${
-                  ep.id === activeEndpointId
-                    ? 'border-brand-500 bg-brand-50/40 dark:bg-brand-600/10'
-                    : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <h2 className="truncate text-base font-semibold text-slate-900 dark:text-slate-100">
-                      {ep.name}
-                    </h2>
-                    <p className="truncate font-mono text-xs text-slate-500 dark:text-slate-400">
-                      {ep.url}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <StatusBadge value={ep.isActive ? 'ACTIVE' : 'ARCHIVED'} />
-                    {canWrite && (
-                      <>
-                        <button
-                          type="button"
-                          aria-label={`Rotate secret for ${ep.name}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            rotateMutation.mutate(ep.id);
-                          }}
-                          className="rounded-md border border-slate-300 p-1.5 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-                        >
-                          <KeyRound className="h-4 w-4" aria-hidden={true} />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Delete ${ep.name}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            deleteMutation.mutate(ep.id);
-                          }}
-                          className="rounded-md border border-red-300 p-1.5 text-red-600 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950/50"
-                        >
-                          <Trash2 className="h-4 w-4" aria-hidden={true} />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <section
-            aria-label="Webhook delivery history"
-            className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
-          >
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Delivery History
-            </h2>
-            {deliveriesLoading ? (
-              <p className="mt-4 text-sm text-slate-500">Loading deliveries...</p>
-            ) : deliveries.length === 0 ? (
-              <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">
-                No deliveries recorded for this endpoint yet.
-              </p>
+        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+          <Panel title="Endpoints" flush>
+            {isPending ? (
+              <LoadingState label="Loading webhook endpoints..." />
+            ) : endpoints.length === 0 ? (
+              <EmptyState
+                title="No endpoints yet"
+                description="An endpoint is a web address that WorkSphere sends events to."
+              />
             ) : (
-              <ul className="mt-4 space-y-2.5">
-                {deliveries.map((d) => {
-                  const eventLabel = d.eventType ?? d.eventName;
-                  const attemptCount = d.attempts ?? d.attemptCount;
-                  const httpCode = d.httpStatus ?? d.httpStatusCode;
-                  return (
-                    <li
-                      key={d.id}
-                      className="rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono font-medium">{eventLabel}</span>
-                        <StatusBadge value={d.status} />
-                      </div>
-                      <p className="mt-1 text-slate-500">
-                        Attempts: {attemptCount} {httpCode ? `• HTTP ${httpCode}` : ''}
-                      </p>
-                      {canWrite && (d.status === 'FAILED' || d.status === 'DEAD_LETTER') && (
-                        <button
-                          type="button"
-                          onClick={() => replayMutation.mutate(d.id)}
-                          className="mt-2 inline-flex items-center gap-1 rounded bg-brand-600 px-2 py-1 text-xs font-semibold text-white hover:bg-brand-700"
+              <ul className="divide-y divide-line">
+                {endpoints.map((ep) => (
+                  <li
+                    key={ep.id}
+                    className={cx('px-4 py-3', ep.id === selected?.id && 'bg-accent-soft')}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <button
+                        type="button"
+                        aria-pressed={ep.id === selected?.id}
+                        onClick={() => setSelectedId(ep.id)}
+                        className="min-w-0 flex-1 rounded-sm text-left"
+                      >
+                        <span className="block break-words font-medium">{ep.name}</span>
+                        <span className="block break-all text-ink-2">{ep.url}</span>
+                        <span className="block text-xs text-ink-3">
+                          {ep.subscribedEvents.map(humanize).join(', ')}
+                        </span>
+                      </button>
+                      <span className={ep.isActive ? 'text-ok' : 'text-ink-3'}>
+                        {ep.isActive ? 'On' : 'Off'}
+                      </span>
+                    </div>
+                    {canWrite && (
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          aria-label={`Turn ${ep.isActive ? 'off' : 'on'} ${ep.name}`}
+                          disabled={toggle.isPending}
+                          onClick={() => toggle.mutate(ep)}
                         >
-                          <RotateCw className="h-3 w-3" aria-hidden={true} />
-                          Replay
-                        </button>
-                      )}
-                    </li>
-                  );
-                })}
+                          Turn {ep.isActive ? 'off' : 'on'}
+                        </Button>
+                        <ConfirmButton
+                          variant="secondary"
+                          aria-label={`Rotate secret for ${ep.name}`}
+                          title="Replace the signing secret?"
+                          message="The current secret stops working straight away. Until your server has the new one, it will reject requests from WorkSphere."
+                          confirmLabel="Replace secret"
+                          disabled={rotate.isPending}
+                          onConfirm={() => rotate.mutate(ep.id)}
+                        >
+                          New secret
+                        </ConfirmButton>
+                        <ConfirmButton
+                          aria-label={`Delete ${ep.name}`}
+                          title={`Delete ${ep.name}?`}
+                          message="WorkSphere stops sending events to this address."
+                          confirmLabel="Delete endpoint"
+                          disabled={remove.isPending}
+                          onConfirm={() => remove.mutate(ep.id)}
+                        >
+                          Delete
+                        </ConfirmButton>
+                      </div>
+                    )}
+                  </li>
+                ))}
               </ul>
             )}
-          </section>
+            {data && <Pagination {...data} onChange={setOffset} noun="Endpoint" />}
+          </Panel>
+          {selected && orgId && (
+            <Deliveries key={selected.id} orgId={orgId} endpoint={selected} canWrite={canWrite} />
+          )}
         </div>
       )}
     </div>

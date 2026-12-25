@@ -6,12 +6,11 @@ import {
   TaskDetailPanel,
   type AttachmentDto,
   type CommentDto,
-  type OrgMemberDto,
   type TaskActivityDto,
   type TaskDetailPanelProps,
 } from '@/components/TaskDetailPanel';
 import { apiClient, ApiError, getApiBaseUrl } from '@/lib/apiClient';
-import type { TaskDto } from '@/lib/types';
+import type { MemberDto, TaskDto } from '@/lib/types';
 
 const ORG_ID = '20000000-0000-4000-8000-000000000001';
 const PROJECT_ID = '40000000-0000-4000-8000-000000000001';
@@ -47,7 +46,7 @@ const EXISTING_SUBTASK: TaskDto = {
   version: 1,
 };
 
-const MEMBERS: OrgMemberDto[] = [
+const MEMBERS: MemberDto[] = [
   {
     id: 'm-1',
     organizationId: ORG_ID,
@@ -123,6 +122,12 @@ const ACTIVITIES: TaskActivityDto[] = [
 
 function mockDefaultQueries() {
   return vi.spyOn(apiClient, 'get').mockImplementation(async (path: string) => {
+    if (path.includes('/tasks?parentTaskId=')) {
+      return { tasks: [EXISTING_SUBTASK] };
+    }
+    if (path.includes('/milestones')) {
+      return { milestones: [] };
+    }
     if (path.includes('/members')) {
       return { members: MEMBERS };
     }
@@ -152,11 +157,11 @@ function renderPanel(overrides: Partial<TaskDetailPanelProps> = {}) {
         orgId={ORG_ID}
         projectId={PROJECT_ID}
         task={BASE_TASK}
-        allTasks={[BASE_TASK, EXISTING_SUBTASK]}
         canWrite={true}
         currentUserId={USER_OWNER_ID}
         onClose={onClose}
         onTaskUpdated={onTaskUpdated}
+        onSelectTask={vi.fn()}
         {...overrides}
       />
     </QueryClientProvider>,
@@ -178,28 +183,26 @@ describe('TaskDetailPanel (A01 Subtasks, Comments, Attachments, Activity & Assig
 
     expect(screen.getByRole('dialog', { name: /task details/i })).toBeInTheDocument();
     expect(screen.getByText('Ship Q3 Auth Hardening')).toBeInTheDocument();
-    expect(screen.getByText('v3')).toBeInTheDocument();
+    expect(screen.getByText(/version 3/)).toBeInTheDocument();
 
     // Subtask rendered
-    expect(screen.getByText('Audit refresh cookie flags')).toBeInTheDocument();
+    expect(await screen.findByText('Audit refresh cookie flags')).toBeInTheDocument();
 
     // Comments rendered with own-comment delete guard
     await waitFor(() => {
       expect(screen.getByText('Initial security checklist posted.')).toBeInTheDocument();
     });
     expect(screen.getByText('Looks good, starting implementation.')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Delete comment c-own' })).toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: 'Delete comment c-other' }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete your comment' })).toBeInTheDocument();
+    // Only one: the other person's comment cannot be deleted here
+    expect(screen.getAllByRole('button', { name: 'Delete your comment' })).toHaveLength(1);
 
     // Attachment rendered
     expect(screen.getByText('threat-model.pdf')).toBeInTheDocument();
     expect(screen.getByText(/2\.0 KB/i)).toBeInTheDocument();
 
     // Activity timeline rendered
-    expect(screen.getByText('TASK_STATUS_CHANGED')).toBeInTheDocument();
-    expect(screen.getByText('v2')).toBeInTheDocument();
+    expect(await screen.findByText(/moved it from To do to In progress/)).toBeInTheDocument();
   });
 
   it('creates a subtask with parentTaskId via POST /projects/:projectId/tasks', async () => {
@@ -272,7 +275,9 @@ describe('TaskDetailPanel (A01 Subtasks, Comments, Attachments, Activity & Assig
     });
 
     // Delete own comment
-    fireEvent.click(screen.getByRole('button', { name: 'Delete comment c-own' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete your comment' }));
+    expect(deleteSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete comment' }));
     await waitFor(() => {
       expect(deleteSpy).toHaveBeenCalledWith(`/organizations/${ORG_ID}/comments/c-own`);
     });
@@ -307,7 +312,7 @@ describe('TaskDetailPanel (A01 Subtasks, Comments, Attachments, Activity & Assig
       expect(screen.getByText('threat-model.pdf')).toBeInTheDocument();
     });
 
-    const file = new File(['hello world'], 'notes.txt', { type: 'text/plain' });
+    const file = new File(['hello world'], 'नोट्स.txt', { type: 'text/plain' });
     fireEvent.change(screen.getByLabelText('Upload attachment'), {
       target: { files: [file] },
     });
@@ -321,7 +326,7 @@ describe('TaskDetailPanel (A01 Subtasks, Comments, Attachments, Activity & Assig
           body: file,
           headers: expect.objectContaining({
             'Content-Type': 'text/plain',
-            'X-File-Name': 'notes.txt',
+            'X-File-Name': encodeURIComponent('नोट्स.txt'),
             Authorization: 'Bearer test-bearer-token',
           }),
         }),
@@ -329,6 +334,7 @@ describe('TaskDetailPanel (A01 Subtasks, Comments, Attachments, Activity & Assig
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete attachment threat-model.pdf' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete file' }));
     await waitFor(() => {
       expect(deleteSpy).toHaveBeenCalledWith(`/organizations/${ORG_ID}/attachments/att-1`);
     });
@@ -346,7 +352,7 @@ describe('TaskDetailPanel (A01 Subtasks, Comments, Attachments, Activity & Assig
       expect(screen.getByRole('option', { name: /Bob Member/i })).toBeInTheDocument();
     });
 
-    fireEvent.change(screen.getByLabelText('Task assignee'), {
+    fireEvent.change(screen.getByLabelText('Assignee'), {
       target: { value: USER_MEMBER_ID },
     });
 
@@ -376,7 +382,7 @@ describe('TaskDetailPanel (A01 Subtasks, Comments, Attachments, Activity & Assig
       expect(screen.getByRole('option', { name: /Bob Member/i })).toBeInTheDocument();
     });
 
-    fireEvent.change(screen.getByLabelText('Task assignee'), {
+    fireEvent.change(screen.getByLabelText('Assignee'), {
       target: { value: USER_MEMBER_ID },
     });
 

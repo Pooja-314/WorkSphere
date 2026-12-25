@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { assertSafeWebhookRegistrationUrl } from '../../lib/ssrfGuard.js';
 import { TASK_STATUSES } from '../tasks/task.schemas.js';
 
 export const WORKFLOW_TRIGGER_TYPES = [
@@ -90,17 +91,10 @@ export const sendNotificationActionConfigSchema = z
     message: 'Either recipientUserId or notifyAssignee=true must be specified',
   });
 
+/** The same rule as webhook endpoints. The worker checks again, with DNS, before sending. */
 function isSafeWebhookUrl(rawUrl: string): boolean {
   try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return false;
-    }
-    const host = parsed.hostname.toLowerCase();
-    // Block cloud metadata endpoints
-    if (host === '169.254.169.254' || host === 'metadata.google.internal') {
-      return false;
-    }
+    assertSafeWebhookRegistrationUrl(rawUrl);
     return true;
   } catch {
     return false;
@@ -113,7 +107,7 @@ export const dispatchWebhookActionConfigSchema = z
       .string()
       .url('Invalid targetUrl')
       .max(500)
-      .refine(isSafeWebhookUrl, 'targetUrl must be a permitted http/https URL'),
+      .refine(isSafeWebhookUrl, 'targetUrl must be a public http/https address'),
     eventName: z
       .string()
       .trim()

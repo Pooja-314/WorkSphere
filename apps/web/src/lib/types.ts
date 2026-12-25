@@ -22,6 +22,27 @@ export interface OrganizationSummary {
   updatedAt?: string;
 }
 
+export interface MemberDto {
+  id: string;
+  organizationId: string;
+  userId: string;
+  email: string;
+  fullName: string;
+  role: OrganizationRole;
+  isActive: boolean;
+  joinedAt: string;
+  updatedAt: string;
+}
+
+export interface TeamDto {
+  id: string;
+  organizationId: string;
+  name: string;
+  description: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface CreateOrganizationInput {
   name: string;
   slug: string;
@@ -30,7 +51,8 @@ export interface CreateOrganizationInput {
 export type ProjectStatus = 'ACTIVE' | 'ON_HOLD' | 'COMPLETED' | 'ARCHIVED';
 export type MilestoneStatus = 'OPEN' | 'COMPLETED' | 'ARCHIVED';
 export type TaskStatus = 'TODO' | 'IN_PROGRESS' | 'IN_REVIEW' | 'DONE' | 'BLOCKED';
-export type TaskPriority = 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
+export const TASK_PRIORITIES = ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] as const;
+export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 
 export interface ProjectDto {
   id: string;

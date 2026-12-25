@@ -5,6 +5,7 @@ import { assertOrgPermission } from '../../lib/rbac.js';
 import {
   MAX_SUBTASK_DEPTH,
   type CreateTaskBody,
+  type ListOrgTasksQuery,
   type ListTaskActivitiesQuery,
   type ListTasksQuery,
   type TaskActivityDto,
@@ -268,13 +269,32 @@ export class TaskService {
           throw new NotFoundError('Project not found', 'PROJECT_NOT_FOUND');
         }
 
-        const { rows, total } = await this.repo.listProjectTasks(
-          client,
-          tenant.organizationId,
+        const { rows, total } = await this.repo.listTasks(client, tenant.organizationId, {
+          ...query,
           projectId,
-          query,
-        );
+        });
 
+        return {
+          tasks: rows.map(toTaskDto),
+          pagination: { total, limit: query.limit, offset: query.offset },
+        };
+      },
+    );
+  }
+
+  public async listOrgTasks(
+    tenant: TenantContext,
+    query: ListOrgTasksQuery,
+  ): Promise<{
+    tasks: TaskDto[];
+    pagination: { total: number; limit: number; offset: number };
+  }> {
+    assertOrgPermission(tenant.role, 'task:read');
+
+    return this.dbPools.appDb.withTenantTx(
+      { organizationId: tenant.organizationId, userId: tenant.userId },
+      async (client) => {
+        const { rows, total } = await this.repo.listTasks(client, tenant.organizationId, query);
         return {
           tasks: rows.map(toTaskDto),
           pagination: { total, limit: query.limit, offset: query.offset },

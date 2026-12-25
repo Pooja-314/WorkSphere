@@ -1,10 +1,12 @@
 import React from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OrganizationRole } from '@worksphere/shared-types';
 import OrganizationPage from '@/app/(dashboard)/organization/page';
+import { Toaster } from '@/components/ui';
+import { createQueryClient } from '@/lib/queryClient';
 import { apiClient, ApiError } from '@/lib/apiClient';
 import { useAuth } from '@/lib/authContext';
 
@@ -113,6 +115,9 @@ function mockAuthState(role: OrganizationRole | null, hasOrg = true) {
     createOrganization: vi.fn(),
     switchOrganization: vi.fn(),
     refreshSession: vi.fn(),
+    sessionError: null,
+    reloadOrganizations: vi.fn().mockResolvedValue(undefined),
+    updateProfile: vi.fn(),
   });
 }
 
@@ -132,7 +137,7 @@ function mockDefaultGetEndpoints(overrides?: {
     if (path === `/organizations/${ORG_ID}/invitations`) {
       return { invitations: overrides?.invitations ?? MOCK_INVITATIONS };
     }
-    if (path === `/organizations/${ORG_ID}/teams`) {
+    if (path.startsWith(`/organizations/${ORG_ID}/teams?`)) {
       return {
         teams: overrides?.teams ?? MOCK_TEAMS,
         pagination: { total: (overrides?.teams ?? MOCK_TEAMS).length, limit: 25, offset: 0 },
@@ -143,15 +148,12 @@ function mockDefaultGetEndpoints(overrides?: {
 }
 
 function renderPage() {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false },
-      mutations: { retry: false },
-    },
-  });
+  const queryClient = createQueryClient();
+  queryClient.setDefaultOptions({ queries: { retry: false } });
   return render(
     <QueryClientProvider client={queryClient}>
       <OrganizationPage />
+      <Toaster />
     </QueryClientProvider>,
   );
 }
@@ -178,7 +180,7 @@ describe('OrganizationPage (A01 Organization, Members, Invitations & Teams)', ()
       expect(screen.getByTestId('org-name-display')).toHaveTextContent('Acme Alpha');
     });
     expect(screen.getByTestId('org-slug-display')).toHaveTextContent('acme-alpha');
-    expect(screen.getByTestId('org-plan-display')).toHaveTextContent('PRO');
+    expect(screen.getByTestId('org-plan-display')).toHaveTextContent('Pro');
 
     const nameInput = screen.getByLabelText(/Update Organization Name/i);
     await user.clear(nameInput);
@@ -190,7 +192,7 @@ describe('OrganizationPage (A01 Organization, Members, Invitations & Teams)', ()
         name: 'Acme Renamed',
       });
     });
-    expect(screen.getByText(/Organization settings updated/i)).toBeInTheDocument();
+    expect(screen.getByText(/Organization name saved/i)).toBeInTheDocument();
   });
 
   it('allows OWNER to update member role and remove members, and surfaces 409 LAST_OWNER_PROTECTED', async () => {
@@ -201,14 +203,14 @@ describe('OrganizationPage (A01 Organization, Members, Invitations & Teams)', ()
     });
     const deleteSpy = vi
       .spyOn(apiClient, 'delete')
-      .mockRejectedValueOnce(
-        new ApiError({
-          status: 409,
-          code: 'LAST_OWNER_PROTECTED',
-          message: 'Cannot remove the last remaining owner of the organization',
-        }),
-      )
       .mockResolvedValueOnce({ message: 'Member removed from organization' });
+    vi.spyOn(apiClient, 'post').mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: 'LAST_OWNER_PROTECTED',
+        message: 'Cannot leave organization as the last active owner',
+      }),
+    );
 
     renderPage();
 
@@ -226,16 +228,20 @@ describe('OrganizationPage (A01 Organization, Members, Invitations & Teams)', ()
       });
     });
 
-    // Attempt to remove last owner -> surfaces 409 LAST_OWNER_PROTECTED
-    await user.click(screen.getByRole('button', { name: 'Remove Alice Owner' }));
+    // The last owner tries to leave -> surfaces 409 LAST_OWNER_PROTECTED
+    // Nobody removes themselves by accident: that is what leaving is for
+    expect(screen.queryByRole('button', { name: 'Remove Alice Owner' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Leave organization' }));
+    await user.click(screen.getAllByRole('button', { name: 'Leave organization' })[1]!);
     await waitFor(() => {
       expect(screen.getByRole('alert')).toHaveTextContent(
-        'Cannot remove the last remaining owner of the organization',
+        'Cannot leave organization as the last active owner',
       );
     });
 
     // Remove Bob succeeds
     await user.click(screen.getByRole('button', { name: 'Remove Bob Member' }));
+    await user.click(screen.getByRole('button', { name: 'Remove member' }));
     await waitFor(() => {
       expect(deleteSpy).toHaveBeenCalledWith(`/organizations/${ORG_ID}/members/${MEMBER_USER_ID}`);
     });
@@ -281,6 +287,7 @@ describe('OrganizationPage (A01 Organization, Members, Invitations & Teams)', ()
     await user.click(
       screen.getByRole('button', { name: 'Revoke invitation for pending@acme.test' }),
     );
+    await user.click(screen.getByRole('button', { name: 'Withdraw invitation' }));
     await waitFor(() => {
       expect(deleteSpy).toHaveBeenCalledWith(
         `/organizations/${ORG_ID}/invitations/${INVITATION_ID}`,
@@ -327,6 +334,7 @@ describe('OrganizationPage (A01 Organization, Members, Invitations & Teams)', ()
     });
 
     await user.click(screen.getByRole('button', { name: 'Delete team Core Platform' }));
+    await user.click(screen.getByRole('button', { name: 'Delete team' }));
     await waitFor(() => {
       expect(deleteSpy).toHaveBeenCalledWith(`/organizations/${ORG_ID}/teams/${TEAM_ID}`);
     });

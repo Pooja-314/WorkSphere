@@ -1,11 +1,21 @@
 'use client';
 
 import React, { useState } from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiError } from './apiClient';
+import { errorMessage } from './format';
+import { toast } from './toast';
 
-function createQueryClient(): QueryClient {
+export function createQueryClient(): QueryClient {
   return new QueryClient({
+    // An action that fails always says so, unless the form shows the error itself
+    mutationCache: new MutationCache({
+      onError: (error, _variables, _context, mutation) => {
+        if (!mutation.options.onError) {
+          toast.error(errorMessage(error, 'That did not work. Try again.'));
+        }
+      },
+    }),
     defaultOptions: {
       queries: {
         staleTime: 30_000,

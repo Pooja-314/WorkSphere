@@ -121,6 +121,8 @@ model User {
   memberships       Membership[]
   refreshTokens     RefreshToken[]
   sentInvitations   Invitation[]       @relation("InvitedByUser")
+  comments          Comment[]          @relation("CommentAuthor")
+  attachments       Attachment[]       @relation("AttachmentUploader")
   taskActivities    TaskActivity[]     @relation("TaskActivityActor")
   auditLogs         AuditLog[]         @relation("AuditLogActor")
   platformAuditLogs PlatformAuditLog[] @relation("PlatformAuditActor")
@@ -192,8 +194,6 @@ model Membership {
   user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   teamMembers   TeamMember[]
   assignedTasks Task[]         @relation("TaskAssigneeMembership")
-  comments      Comment[]      @relation("CommentAuthorMembership")
-  attachments   Attachment[]   @relation("AttachmentUploaderMembership")
   notifications Notification[] @relation("NotificationRecipientMembership")
 
   @@unique([organizationId, userId])
@@ -348,7 +348,7 @@ model Comment {
 
   organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   task             Task         @relation(fields: [organizationId, taskId], references: [organizationId, id], onDelete: Cascade)
-  authorMembership Membership   @relation("CommentAuthorMembership", fields: [organizationId, authorId], references: [organizationId, userId], onDelete: Restrict)
+  author           User         @relation("CommentAuthor", fields: [authorId], references: [id], onDelete: Restrict)
 
   @@index([organizationId, taskId, createdAt(sort: Asc)])
   @@map("comments")
@@ -367,7 +367,7 @@ model Attachment {
 
   organization       Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   task               Task         @relation(fields: [organizationId, taskId], references: [organizationId, id], onDelete: Cascade)
-  uploaderMembership Membership   @relation("AttachmentUploaderMembership", fields: [organizationId, uploadedById], references: [organizationId, userId], onDelete: Restrict)
+  uploadedBy         User         @relation("AttachmentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
 
   @@index([organizationId, taskId])
   @@map("attachments")

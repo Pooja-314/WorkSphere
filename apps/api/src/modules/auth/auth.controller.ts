@@ -2,7 +2,7 @@ import type { CookieOptions, NextFunction, Request, Response } from 'express';
 import type { AppEnv } from '../../config/env.js';
 import { UnauthorizedError } from '../../lib/errors.js';
 import type { AuthService, RequestMeta } from './auth.service.js';
-import type { LoginBody, RegisterBody } from './auth.schemas.js';
+import type { LoginBody, RegisterBody, UpdateProfileBody } from './auth.schemas.js';
 
 export const REFRESH_COOKIE_NAME = 'ws_refresh_token';
 export const REFRESH_COOKIE_PATH = '/api/v1/auth';
@@ -165,6 +165,26 @@ export class AuthController {
         user,
         requestId: req.requestId,
       });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public readonly updateMe = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      if (!req.user) {
+        throw new UnauthorizedError('Authentication required', 'UNAUTHORIZED');
+      }
+      const user = await this.authService.updateProfile(
+        req.user.id,
+        req.body as UpdateProfileBody,
+        this.buildRequestMeta(req),
+      );
+      res.status(200).json({ user, requestId: req.requestId });
     } catch (error) {
       next(error);
     }

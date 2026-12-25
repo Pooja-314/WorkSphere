@@ -652,6 +652,35 @@ paths:
                     type: string
         '401':
           $ref: '#/components/responses/Unauthorized'
+    patch:
+      tags: [Auth]
+      summary: Change your own name
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fullName]
+              properties:
+                fullName:
+                  type: string
+      responses:
+        '200':
+          description: Updated user profile
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user:
+                    $ref: '#/components/schemas/UserDto'
+                  requestId:
+                    type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
   # ===========================================================================
   # Organizations & Memberships
@@ -843,7 +872,7 @@ paths:
                   $ref: '#/components/schemas/OrganizationRole'
       responses:
         '201':
-          description: Invitation created and email dispatched
+          description: Invitation created. `emailSent` is false when the server only keeps mail in memory (EMAIL_PROVIDER=memory)
     get:
       tags: [Invitations]
       summary: List pending invitations (OWNER only)
@@ -1246,9 +1275,101 @@ paths:
       parameters:
         - $ref: '#/components/parameters/LimitParam'
         - $ref: '#/components/parameters/OffsetParam'
+        - name: state
+          in: query
+          description: open leaves out finished tasks; overdue also needs a due date in the past
+          schema:
+            type: string
+            enum: [open, overdue]
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/TaskStatus'
+        - name: priority
+          in: query
+          schema:
+            $ref: '#/components/schemas/TaskPriority'
+        - name: assigneeId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [dueDate, priority, status, title, createdAt, updatedAt]
+            default: dueDate
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: asc
       responses:
         '200':
           description: Paginated tasks list
+
+  /api/v1/organizations/{orgId}/tasks:
+    parameters:
+      - $ref: '#/components/parameters/OrgIdParam'
+    get:
+      tags: [Tasks]
+      summary: List tasks across every project in the organization
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/LimitParam'
+        - $ref: '#/components/parameters/OffsetParam'
+        - name: projectId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: state
+          in: query
+          description: open leaves out finished tasks; overdue also needs a due date in the past
+          schema:
+            type: string
+            enum: [open, overdue]
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/TaskStatus'
+        - name: priority
+          in: query
+          schema:
+            $ref: '#/components/schemas/TaskPriority'
+        - name: assigneeId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [dueDate, priority, status, title, createdAt, updatedAt]
+            default: dueDate
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: asc
+      responses:
+        '200':
+          description: Paginated tasks list
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
   /api/v1/organizations/{orgId}/tasks/{taskId}:
     parameters:

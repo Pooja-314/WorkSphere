@@ -43,11 +43,11 @@ describe('SidebarNav role-aware visibility', () => {
     expect(screen.getByRole('link', { name: /dashboard/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /projects/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /tasks/i })).toBeInTheDocument();
-    expect(screen.getByTestId('active-role-badge')).toHaveTextContent('TEAM_MEMBER');
+    expect(screen.getByTestId('active-role-badge')).toHaveTextContent('Team member');
 
     expect(screen.queryByRole('link', { name: /workflows/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /webhooks/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: /audit logs/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /audit log/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /platform admin/i })).not.toBeInTheDocument();
   });
 
@@ -65,8 +65,8 @@ describe('SidebarNav role-aware visibility', () => {
       />,
     );
 
-    expect(screen.getByRole('link', { name: /audit logs/i })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /webhooks/i })).toHaveTextContent('RO');
+    expect(screen.getByRole('link', { name: /audit log/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /webhooks/i })).toHaveTextContent('Read only');
     expect(screen.queryByRole('link', { name: /platform admin/i })).not.toBeInTheDocument();
   });
 
@@ -85,9 +85,12 @@ describe('SidebarNav role-aware visibility', () => {
     );
 
     expect(screen.getByRole('link', { name: /platform admin/i })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /audit logs/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /audit log/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /webhooks/i })).toBeInTheDocument();
-    expect(screen.getByTestId('sidebar-new-org-link')).toHaveAttribute('href', '/organizations/new');
+    expect(screen.getByTestId('sidebar-new-org-link')).toHaveAttribute(
+      'href',
+      '/organizations/new',
+    );
   });
 
   it('shows a prominent Create Organization button when the user has zero organizations', () => {
@@ -109,7 +112,7 @@ describe('SidebarNav role-aware visibility', () => {
 
     const cta = screen.getByTestId('sidebar-create-org-cta');
     expect(cta).toBeInTheDocument();
-    expect(cta).toHaveTextContent('Create Organization');
+    expect(cta).toHaveTextContent('Create organization');
     expect(cta).toHaveAttribute('href', '/organizations/new');
   });
 });

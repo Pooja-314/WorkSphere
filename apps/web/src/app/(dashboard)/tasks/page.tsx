@@ -2,14 +2,35 @@
 
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus } from 'lucide-react';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowDown, ArrowUp, Plus } from 'lucide-react';
 import { z } from 'zod';
 import { ConflictBanner } from '@/components/ConflictBanner';
-import { EmptyState, ErrorState, LoadingState, StatusBadge } from '@/components/StateViews';
+import {
+  EmptyState,
+  ErrorState,
+  FormError,
+  LoadingState,
+  StatusBadge,
+} from '@/components/StateViews';
 import { TaskDetailPanel } from '@/components/TaskDetailPanel';
-import { apiClient, ApiError, isConcurrencyConflict } from '@/lib/apiClient';
+import { DueDate } from '@/components/TaskRow';
+import {
+  Button,
+  DataTable,
+  Input,
+  PageHeader,
+  Pagination,
+  Panel,
+  SearchInput,
+  Select,
+  Td,
+  Th,
+} from '@/components/ui';
+import { apiClient, isConcurrencyConflict } from '@/lib/apiClient';
 import { useAuth } from '@/lib/authContext';
+import { errorMessage, humanize } from '@/lib/format';
+import { useMembers, useProjectOptions } from '@/lib/queries';
 import { canWriteTasks } from '@/lib/rbac';
 import {
   parseTaskStatusFilter,
@@ -18,9 +39,17 @@ import {
   writeSavedStatusFilter,
   type TaskStatusFilter,
 } from '@/lib/taskFilterPersistence';
-import type { ProjectDto, TaskDto, TaskPriority, TaskStatus } from '@/lib/types';
+import { toast } from '@/lib/toast';
+import {
+  TASK_PRIORITIES,
+  type PaginationMeta,
+  type TaskDto,
+  type TaskPriority,
+  type TaskStatus,
+} from '@/lib/types';
+import { toQuery, useUrlState } from '@/lib/useUrlState';
 
-const TASK_PRIORITIES: TaskPriority[] = ['LOW', 'MEDIUM', 'HIGH', 'URGENT'];
+const PAGE_SIZE = 25;
 
 const createTaskSchema = z.object({
   title: z.string().trim().min(1, 'Task title is required').max(200),
@@ -34,6 +63,8 @@ interface ConflictState {
   requestId: string | null;
 }
 
+type SortField = 'title' | 'priority' | 'status' | 'dueDate';
+
 function TasksPageContent() {
   const { user, activeOrganization, activeRole } = useAuth();
   const orgId = activeOrganization?.id;
@@ -41,21 +72,23 @@ function TasksPageContent() {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const url = useUrlState();
 
   const rawUrlStatus = searchParams.get('status');
   const hasUrlStatusParam = rawUrlStatus !== null;
   const parsedUrlStatus = parseTaskStatusFilter(rawUrlStatus);
+  // A link such as "Overdue" carries its own filters, so the remembered status must not narrow it
+  const isDeepLink = searchParams.has('state') || searchParams.has('task');
 
-  const [selectedProjectId, setSelectedProjectId] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<TaskStatusFilter>(() => parsedUrlStatus);
   const [resolvedOrgId, setResolvedOrgId] = useState<string | null>(() =>
     hasUrlStatusParam && orgId ? orgId : null,
   );
   const [newTitle, setNewTitle] = useState('');
   const [newPriority, setNewPriority] = useState<TaskPriority>('MEDIUM');
+  const [newProjectId, setNewProjectId] = useState('');
   const [createError, setCreateError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const prevOrgIdRef = useRef<string | undefined>(orgId);
 
   const filterReady = Boolean(orgId && resolvedOrgId === orgId);
@@ -68,6 +101,9 @@ function TasksPageContent() {
         nextParams.delete('status');
       } else {
         nextParams.set('status', nextStatus);
+      }
+      if (mode === 'push') {
+        nextParams.delete('offset');
       }
       const nextQuery = nextParams.toString();
       if (nextQuery === currentQuery) {
@@ -96,8 +132,6 @@ function TasksPageContent() {
     if (orgSwitched) {
       const savedForOrg = readSavedStatusFilter(orgId);
       setStatusFilter(savedForOrg);
-      setSelectedProjectId('');
-      setSelectedTaskId(null);
       setResolvedOrgId(orgId);
       syncStatusInUrl(savedForOrg, 'replace');
       return;
@@ -113,13 +147,13 @@ function TasksPageContent() {
       return;
     }
 
-    const saved = readSavedStatusFilter(orgId);
+    const saved = isDeepLink ? 'ALL' : readSavedStatusFilter(orgId);
     setStatusFilter(saved);
     setResolvedOrgId(orgId);
     if (saved !== 'ALL') {
       syncStatusInUrl(saved, 'replace');
     }
-  }, [hasUrlStatusParam, orgId, parsedUrlStatus, syncStatusInUrl]);
+  }, [hasUrlStatusParam, isDeepLink, orgId, parsedUrlStatus, syncStatusInUrl]);
 
   const handleStatusFilterChange = (nextRaw: string) => {
     const nextStatus = parseTaskStatusFilter(nextRaw);
@@ -132,50 +166,69 @@ function TasksPageContent() {
   };
 
   const canEditTasks = canWriteTasks(activeRole);
+  const { projects, names: projectNames, isPending: projectsPending } = useProjectOptions(orgId);
+  const { activeMembers, nameOf } = useMembers(orgId);
 
-  const { data: projectsRes } = useQuery({
-    queryKey: ['projects', orgId],
-    queryFn: () =>
-      apiClient.get<{ projects: ProjectDto[] }>(`/organizations/${orgId}/projects?limit=50`),
-    enabled: Boolean(orgId),
+  const projectFilter = url.get('project');
+  const sort = (url.get('sort') || 'dueDate') as SortField;
+  const order = url.get('order') === 'desc' ? 'desc' : 'asc';
+  const createInProject = newProjectId || projectFilter || projects[0]?.id || '';
+
+  const listQuery = toQuery({
+    limit: PAGE_SIZE,
+    offset: url.offset || undefined,
+    status: statusFilter === 'ALL' ? undefined : statusFilter,
+    projectId: projectFilter,
+    priority: url.get('priority'),
+    assigneeId: url.get('assignee'),
+    state: url.get('state'),
+    search: url.get('q'),
+    sort: url.get('sort'),
+    order: url.get('order'),
   });
-
-  const projects = projectsRes?.projects ?? [];
-  const activeProjectId = selectedProjectId || projects[0]?.id || '';
-
-  const queryParams = new URLSearchParams({ limit: '50' });
-  if (statusFilter !== 'ALL') {
-    queryParams.set('status', statusFilter);
-  }
 
   const {
     data: tasksRes,
-    isLoading,
+    isPending,
+    isPlaceholderData,
     error,
     refetch,
   } = useQuery({
-    queryKey: ['tasks', orgId, activeProjectId, statusFilter],
+    queryKey: ['tasks', orgId, 'list', listQuery],
     queryFn: () =>
-      apiClient.get<{ tasks: TaskDto[] }>(
-        `/organizations/${orgId}/projects/${activeProjectId}/tasks?${queryParams.toString()}`,
+      apiClient.get<{ tasks: TaskDto[]; pagination: PaginationMeta }>(
+        `/organizations/${orgId}/tasks?${listQuery}`,
       ),
-    enabled: Boolean(orgId && activeProjectId && filterReady),
+    enabled: Boolean(orgId && filterReady),
+    placeholderData: keepPreviousData,
   });
+
+  // Read by id, so a task opens from any link even when the filters hide its row
+  const selectedTaskId = url.get('task');
+  const selected = useQuery({
+    queryKey: ['tasks', orgId, 'detail', selectedTaskId],
+    queryFn: () =>
+      apiClient.get<{ task: TaskDto }>(`/organizations/${orgId}/tasks/${selectedTaskId}`),
+    enabled: Boolean(orgId && selectedTaskId),
+  });
+  const closeTask = () => url.set({ task: '', offset: url.get('offset') });
+  const openTask = (id: string) => url.set({ task: id, offset: url.get('offset') });
+
+  const refreshTasks = () => queryClient.invalidateQueries({ queryKey: ['tasks', orgId] });
 
   const createTaskMutation = useMutation({
     mutationFn: (payload: { title: string; priority: TaskPriority }) =>
       apiClient.post<{ task: TaskDto }>(
-        `/organizations/${orgId}/projects/${activeProjectId}/tasks`,
+        `/organizations/${orgId}/projects/${createInProject}/tasks`,
         payload,
       ),
-    onSuccess: async () => {
+    onSuccess: async (res) => {
       setNewTitle('');
       setCreateError(null);
-      await queryClient.invalidateQueries({ queryKey: ['tasks', orgId, activeProjectId] });
+      toast.success(`Added “${res.task.title}”.`);
+      await refreshTasks();
     },
-    onError: (err) => {
-      setCreateError(err instanceof ApiError ? err.message : 'Failed to create task');
-    },
+    onError: (err) => setCreateError(errorMessage(err, 'Failed to create task')),
   });
 
   const updateStatusMutation = useMutation({
@@ -186,7 +239,7 @@ function TasksPageContent() {
       }),
     onSuccess: async () => {
       setConflict(null);
-      await queryClient.invalidateQueries({ queryKey: ['tasks', orgId, activeProjectId] });
+      await refreshTasks();
     },
     onError: (err, variables) => {
       if (isConcurrencyConflict(err)) {
@@ -196,6 +249,8 @@ function TasksPageContent() {
           message: err.message,
           requestId: err.requestId,
         });
+      } else {
+        toast.error(errorMessage(err, 'The status could not be changed.'));
       }
     },
   });
@@ -212,176 +267,251 @@ function TasksPageContent() {
   };
 
   const tasks = tasksRes?.tasks ?? [];
-  const selectedTask = tasks.find((t) => t.id === selectedTaskId) ?? null;
+  const isFiltered =
+    statusFilter !== 'ALL' ||
+    ['project', 'priority', 'assignee', 'state', 'q'].some((key) => url.get(key));
+
+  const clearFilters = () => {
+    setStatusFilter('ALL');
+    writeSavedStatusFilter(orgId, 'ALL');
+    url.set({ status: '', project: '', priority: '', assignee: '', state: '', q: '' });
+  };
+
+  const sortHeader = (field: SortField, label: string, className?: string) => {
+    const active = sort === field;
+    return (
+      <Th
+        className={className}
+        aria-sort={active ? (order === 'asc' ? 'ascending' : 'descending') : undefined}
+      >
+        <button
+          type="button"
+          className="-mx-1 inline-flex items-center gap-1 rounded-sm px-1 py-1 hover:text-ink"
+          onClick={() =>
+            url.set({ sort: field, order: active && order === 'asc' ? 'desc' : 'asc' })
+          }
+        >
+          {label}
+          {active &&
+            (order === 'asc' ? (
+              <ArrowUp className="h-3 w-3" aria-hidden={true} />
+            ) : (
+              <ArrowDown className="h-3 w-3" aria-hidden={true} />
+            ))}
+        </button>
+      </Th>
+    );
+  };
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Tasks</h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            Optimistic concurrency-protected task board with inline status updates.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <select
-            aria-label="Select project"
-            value={activeProjectId}
-            onChange={(e) => setSelectedProjectId(e.target.value)}
-            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-          >
-            {projects.length === 0 ? (
-              <option value="">No projects</option>
-            ) : (
-              projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))
-            )}
-          </select>
-
-          <select
-            aria-label="Filter by status"
-            value={statusFilter}
-            onChange={(e) => handleStatusFilterChange(e.target.value)}
-            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-          >
-            <option value="ALL">All statuses</option>
-            {TASK_STATUSES.map((s) => (
-              <option key={s} value={s}>
-                {s.replace(/_/g, ' ')}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
+      <PageHeader title="Tasks" />
 
       {conflict && (
         <ConflictBanner
-          taskTitle={conflict.taskTitle}
-          expectedVersion={conflict.expectedVersion}
-          message={conflict.message}
-          requestId={conflict.requestId}
+          {...conflict}
           onReload={() => {
             setConflict(null);
-            void refetch();
+            void refreshTasks();
           }}
           onDismiss={() => setConflict(null)}
         />
       )}
 
-      {canEditTasks && activeProjectId && (
+      {canEditTasks && projects.length > 0 && (
         <form
           onSubmit={handleCreateTask}
-          className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center"
+          aria-label="Add a task"
+          className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto_auto]"
         >
-          <input
-            type="text"
+          <Input
             aria-label="New task title"
             value={newTitle}
+            maxLength={200}
+            aria-invalid={Boolean(createError)}
             onChange={(e) => setNewTitle(e.target.value)}
-            placeholder="Add a new task title..."
-            className="flex-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            placeholder="Add a task"
           />
-          <select
+          <Select
+            aria-label="New task project"
+            value={createInProject}
+            onChange={(e) => setNewProjectId(e.target.value)}
+            className="sm:max-w-48"
+          >
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </Select>
+          <Select
             aria-label="New task priority"
             value={newPriority}
             onChange={(e) => setNewPriority(e.target.value as TaskPriority)}
-            className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
           >
             {TASK_PRIORITIES.map((p) => (
               <option key={p} value={p}>
-                {p}
+                {humanize(p)}
               </option>
             ))}
-          </select>
-          <button
-            type="submit"
-            disabled={createTaskMutation.isPending}
-            className="inline-flex items-center justify-center gap-1.5 rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
-          >
+          </Select>
+          <Button type="submit" pending={createTaskMutation.isPending}>
             <Plus className="h-4 w-4" aria-hidden={true} />
-            Add Task
-          </button>
+            Add task
+          </Button>
         </form>
       )}
-      {createError && (
-        <p role="alert" className="text-sm text-red-600 dark:text-red-400">
-          {createError}
-        </p>
-      )}
+      <FormError>{createError}</FormError>
 
-      {!activeProjectId ? (
-        <EmptyState
-          title="Select or create a project"
-          description="Tasks belong to projects. Create a project first to view and manage tasks."
-        />
-      ) : !filterReady || isLoading ? (
-        <LoadingState label="Loading tasks..." />
-      ) : error ? (
-        <ErrorState
-          message={error instanceof Error ? error.message : 'Failed to load tasks'}
-          onRetry={() => void refetch()}
-        />
-      ) : tasks.length === 0 ? (
-        <EmptyState
-          title="No tasks match this filter"
-          description="Create a new task above or clear the status filter."
-        />
-      ) : (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-          <table className="min-w-full divide-y divide-slate-200 text-sm dark:divide-slate-800">
-            <thead className="bg-slate-50 dark:bg-slate-800/60">
-              <tr>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-600 dark:text-slate-300"
-                >
-                  Task
-                </th>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-600 dark:text-slate-300"
-                >
-                  Priority
-                </th>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-600 dark:text-slate-300"
-                >
-                  Version
-                </th>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-600 dark:text-slate-300"
-                >
-                  Status
-                </th>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-right font-semibold text-slate-600 dark:text-slate-300"
-                >
-                  Actions
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+      <Panel aria-label="Task list" flush>
+        <div
+          role="search"
+          aria-label="Filter tasks"
+          className="grid grid-cols-2 gap-2 border-b border-line p-3 sm:flex sm:flex-wrap"
+        >
+          <SearchInput
+            label="Search tasks"
+            value={url.get('q')}
+            onSearch={(q) => url.set({ q })}
+            className="col-span-2 sm:w-56"
+          />
+          <Select
+            aria-label="Select project"
+            value={projectFilter}
+            onChange={(e) => url.set({ project: e.target.value })}
+            className="sm:max-w-48"
+          >
+            <option value="">All projects</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </Select>
+          <Select
+            aria-label="Filter by status"
+            value={statusFilter}
+            onChange={(e) => handleStatusFilterChange(e.target.value)}
+          >
+            <option value="ALL">Any status</option>
+            {TASK_STATUSES.map((s) => (
+              <option key={s} value={s}>
+                {humanize(s)}
+              </option>
+            ))}
+          </Select>
+          <Select
+            aria-label="Filter by due date"
+            value={url.get('state')}
+            onChange={(e) => url.set({ state: e.target.value })}
+          >
+            <option value="">Open and done</option>
+            <option value="open">Open only</option>
+            <option value="overdue">Overdue only</option>
+          </Select>
+          <Select
+            aria-label="Filter by priority"
+            value={url.get('priority')}
+            onChange={(e) => url.set({ priority: e.target.value })}
+          >
+            <option value="">Any priority</option>
+            {TASK_PRIORITIES.map((p) => (
+              <option key={p} value={p}>
+                {humanize(p)}
+              </option>
+            ))}
+          </Select>
+          <Select
+            aria-label="Filter by assignee"
+            value={url.get('assignee')}
+            onChange={(e) => url.set({ assignee: e.target.value })}
+            className="sm:max-w-48"
+          >
+            <option value="">Anyone</option>
+            {activeMembers.map((m) => (
+              <option key={m.userId} value={m.userId}>
+                {m.userId === user?.id ? `${m.fullName} (you)` : m.fullName}
+              </option>
+            ))}
+          </Select>
+          {isFiltered && (
+            <Button variant="quiet" onClick={clearFilters}>
+              Clear filters
+            </Button>
+          )}
+        </div>
+
+        {error ? (
+          <div className="p-4">
+            <ErrorState
+              title="Tasks could not be loaded"
+              message={errorMessage(error, 'Failed to load tasks')}
+              onRetry={() => void refetch()}
+            />
+          </div>
+        ) : !filterReady || isPending || projectsPending ? (
+          <LoadingState label="Loading tasks..." rows={6} />
+        ) : tasks.length === 0 ? (
+          isFiltered ? (
+            <EmptyState
+              title="No tasks match these filters"
+              description="Try a different word or remove a filter."
+              action={
+                <Button variant="secondary" onClick={clearFilters}>
+                  Clear filters
+                </Button>
+              }
+            />
+          ) : projects.length === 0 ? (
+            <EmptyState
+              title="Create a project first"
+              description="Every task belongs to a project. Once there is one, you can add tasks here."
+            />
+          ) : (
+            <EmptyState
+              title="No tasks yet"
+              description={
+                canEditTasks
+                  ? 'Add the first one above.'
+                  : 'Tasks appear here when your team adds them.'
+              }
+            />
+          )
+        ) : (
+          <div className={isPlaceholderData ? 'opacity-60' : undefined}>
+            <DataTable
+              label="Tasks"
+              head={
+                <>
+                  {sortHeader('title', 'Task')}
+                  {sortHeader('status', 'Status')}
+                  {sortHeader('priority', 'Priority', 'max-md:hidden')}
+                  <Th className="max-lg:hidden">Assignee</Th>
+                  {sortHeader('dueDate', 'Due', 'max-sm:hidden')}
+                </>
+              }
+            >
               {tasks.map((task) => (
-                <tr key={task.id}>
-                  <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
-                    {task.title}
-                  </td>
-                  <td className="px-4 py-3">
-                    <StatusBadge value={task.priority} />
-                  </td>
-                  <td className="px-4 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
-                    v{task.version}
-                  </td>
-                  <td className="px-4 py-3">
+                <tr key={task.id} className="hover:bg-sunken/50">
+                  <Td className="w-full max-w-0">
+                    <button
+                      type="button"
+                      onClick={() => openTask(task.id)}
+                      title={task.title}
+                      className="block max-w-full truncate rounded-sm text-left font-medium hover:underline"
+                    >
+                      {task.title}
+                    </button>
+                    <span className="flex gap-2 truncate text-xs text-ink-3">
+                      <span className="truncate">{projectNames.get(task.projectId)}</span>
+                      <span className="sm:hidden">
+                        <DueDate task={task} />
+                      </span>
+                    </span>
+                  </Td>
+                  <Td>
                     {canEditTasks ? (
-                      <select
+                      <Select
                         aria-label={`Status for ${task.title}`}
                         value={task.status}
                         disabled={updateStatusMutation.isPending}
@@ -391,47 +521,56 @@ function TasksPageContent() {
                             status: e.target.value as TaskStatus,
                           })
                         }
-                        className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                        className="w-28"
                       >
                         {TASK_STATUSES.map((s) => (
                           <option key={s} value={s}>
-                            {s.replace(/_/g, ' ')}
+                            {humanize(s)}
                           </option>
                         ))}
-                      </select>
+                      </Select>
                     ) : (
                       <StatusBadge value={task.status} />
                     )}
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedTaskId(task.id)}
-                      className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-brand-500 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                    >
-                      Details
-                    </button>
-                  </td>
+                  </Td>
+                  <Td className="max-md:hidden">
+                    <StatusBadge value={task.priority} />
+                  </Td>
+                  <Td className="max-w-40 truncate text-ink-2 max-lg:hidden">
+                    {task.assigneeId ? nameOf(task.assigneeId) : 'Unassigned'}
+                  </Td>
+                  <Td className="max-sm:hidden">
+                    <DueDate task={task} />
+                  </Td>
                 </tr>
               ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+            </DataTable>
+          </div>
+        )}
+        {tasksRes?.pagination && (
+          <Pagination {...tasksRes.pagination} onChange={url.setOffset} noun="Task" />
+        )}
+      </Panel>
 
-      {selectedTask && orgId && activeProjectId && (
+      {selectedTaskId && orgId && selected.data && (
         <TaskDetailPanel
+          key={selectedTaskId}
           orgId={orgId}
-          projectId={activeProjectId}
-          task={selectedTask}
-          allTasks={tasks}
+          projectId={selected.data.task.projectId}
+          projectName={projectNames.get(selected.data.task.projectId)}
+          task={selected.data.task}
           canWrite={canEditTasks}
           currentUserId={user?.id ?? null}
-          onClose={() => setSelectedTaskId(null)}
-          onTaskUpdated={() => {
-            void queryClient.invalidateQueries({ queryKey: ['tasks', orgId, activeProjectId] });
-          }}
-          onSelectTask={(taskId) => setSelectedTaskId(taskId)}
+          onClose={closeTask}
+          onTaskUpdated={() => void refreshTasks()}
+          onSelectTask={openTask}
+        />
+      )}
+      {selectedTaskId && selected.error && (
+        <ErrorState
+          title="That task could not be opened"
+          message={errorMessage(selected.error, 'It may have been deleted.')}
+          onRetry={closeTask}
         />
       )}
     </div>

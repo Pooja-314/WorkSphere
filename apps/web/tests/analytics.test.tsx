@@ -27,13 +27,22 @@ function renderAnalytics() {
   );
 }
 
+/** Members only supply names, so the analytics answer is the one under test. */
+function mockGet(analytics: () => Promise<unknown>) {
+  return vi
+    .spyOn(apiClient, 'get')
+    .mockImplementation((path) =>
+      path.includes('/members') ? Promise.resolve({ members: [] }) : analytics(),
+    );
+}
+
 describe('AnalyticsPage (A01 FastAPI Analytics Integration)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
   it('renders FastAPI analytics telemetry from /organizations/:orgId/analytics/overview', async () => {
-    const getSpy = vi.spyOn(apiClient, 'get').mockResolvedValueOnce({
+    const getSpy = mockGet(async () => ({
       source: 'fastapi-analytics',
       organizationId: '20000000-0000-4000-8000-000000000001',
       deliverySummary: {
@@ -82,7 +91,7 @@ describe('AnalyticsPage (A01 FastAPI Analytics Integration)', () => {
           },
         },
       ],
-    });
+    }));
 
     renderAnalytics();
 
@@ -99,16 +108,18 @@ describe('AnalyticsPage (A01 FastAPI Analytics Integration)', () => {
       'Source: fastapi-analytics',
     );
     expect(screen.getByText('Alpha Q1 Launch')).toBeInTheDocument();
-    expect(screen.getByText(/Health score: 88\/100/i)).toBeInTheDocument();
+    expect(screen.getByText('88/100')).toBeInTheDocument();
   });
 
   it('renders an explicit error state when the FastAPI analytics service is unavailable', async () => {
-    vi.spyOn(apiClient, 'get').mockRejectedValueOnce(
-      new ApiError({
-        status: 502,
-        code: 'ANALYTICS_SERVICE_UNAVAILABLE',
-        message: 'Analytics service is currently unavailable',
-      }),
+    mockGet(() =>
+      Promise.reject(
+        new ApiError({
+          status: 502,
+          code: 'ANALYTICS_SERVICE_UNAVAILABLE',
+          message: 'Analytics service is currently unavailable',
+        }),
+      ),
     );
 
     renderAnalytics();
@@ -121,7 +132,7 @@ describe('AnalyticsPage (A01 FastAPI Analytics Integration)', () => {
   });
 
   it('renders an empty state when no project telemetry exists', async () => {
-    vi.spyOn(apiClient, 'get').mockResolvedValueOnce({
+    mockGet(async () => ({
       source: 'fastapi-analytics',
       organizationId: '20000000-0000-4000-8000-000000000001',
       deliverySummary: {
@@ -148,12 +159,12 @@ describe('AnalyticsPage (A01 FastAPI Analytics Integration)', () => {
         workload_imbalance_ratio: 0,
       },
       projectHealth: [],
-    });
+    }));
 
     renderAnalytics();
 
     await waitFor(() => {
-      expect(screen.getByText(/No project telemetry yet/i)).toBeInTheDocument();
+      expect(screen.getByText(/No project figures yet/i)).toBeInTheDocument();
     });
   });
 });

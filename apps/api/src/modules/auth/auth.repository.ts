@@ -66,6 +66,21 @@ export class AuthRepository {
     return res.rows[0] ?? null;
   }
 
+  public async updateFullName(
+    client: PoolClient,
+    userId: string,
+    fullName: string,
+  ): Promise<UserProfileRow | null> {
+    const res = await client.query<UserProfileRow>(
+      `UPDATE public.users
+       SET full_name = $2, updated_at = now()
+       WHERE id = $1 AND is_active = true
+       RETURNING id, email, full_name, is_platform_admin, is_active, created_at`,
+      [userId, fullName],
+    );
+    return res.rows[0] ?? null;
+  }
+
   public async insertRefreshToken(
     client: PoolClient,
     params: {

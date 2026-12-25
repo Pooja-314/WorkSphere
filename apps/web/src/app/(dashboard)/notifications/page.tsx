@@ -1,112 +1,162 @@
 'use client';
 
 import React from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCheck } from 'lucide-react';
+import Link from 'next/link';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Trash2 } from 'lucide-react';
 import { EmptyState, ErrorState, LoadingState } from '@/components/StateViews';
+import { Button, cx, IconButton, PageHeader, Pagination, Panel, Select } from '@/components/ui';
 import { apiClient } from '@/lib/apiClient';
 import { useAuth } from '@/lib/authContext';
-import type { NotificationDto } from '@/lib/types';
+import { errorMessage, formatDateTime } from '@/lib/format';
+import type { NotificationDto, PaginationMeta } from '@/lib/types';
+import { toQuery, useUrlState } from '@/lib/useUrlState';
+
+const PAGE_SIZE = 25;
 
 export default function NotificationsPage() {
   const { activeOrganization } = useAuth();
   const orgId = activeOrganization?.id;
   const queryClient = useQueryClient();
+  const url = useUrlState();
+  const unreadOnly = url.get('show') === 'unread';
 
-  const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['notifications', orgId],
+  const query = toQuery({
+    limit: PAGE_SIZE,
+    offset: url.offset || undefined,
+    unreadOnly: unreadOnly ? 'true' : undefined,
+  });
+  const { data, isPending, error, refetch } = useQuery({
+    queryKey: ['notifications', orgId, 'list', query],
     queryFn: () =>
-      apiClient.get<{ notifications: NotificationDto[] }>(
-        `/organizations/${orgId}/notifications?limit=50`,
-      ),
+      apiClient.get<{
+        notifications: NotificationDto[];
+        pagination?: PaginationMeta;
+        unreadCount?: number;
+      }>(`/organizations/${orgId}/notifications?${query}`),
     enabled: Boolean(orgId),
+    placeholderData: keepPreviousData,
   });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['notifications'] });
 
-  const markReadMutation = useMutation({
+  const markRead = useMutation({
     mutationFn: (id: string) => apiClient.patch(`/organizations/${orgId}/notifications/${id}/read`),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['notifications'] });
-    },
+    onSuccess: refresh,
   });
-
-  const markAllMutation = useMutation({
+  const markAll = useMutation({
     mutationFn: () => apiClient.post(`/organizations/${orgId}/notifications/read-all`),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['notifications'] });
-    },
+    onSuccess: refresh,
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => apiClient.delete(`/organizations/${orgId}/notifications/${id}`),
+    onSuccess: refresh,
   });
 
   const notifications = data?.notifications ?? [];
-  const unreadCount = notifications.filter((n) => !n.readAt).length;
+  const unreadCount = data?.unreadCount ?? notifications.filter((n) => !n.readAt).length;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Notifications</h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            {unreadCount} unread {unreadCount === 1 ? 'notification' : 'notifications'} in{' '}
-            {activeOrganization?.name}
-          </p>
-        </div>
-        {unreadCount > 0 && (
-          <button
-            type="button"
-            onClick={() => markAllMutation.mutate()}
-            disabled={markAllMutation.isPending}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
-            <CheckCheck className="h-4 w-4" aria-hidden={true} />
-            Mark all read
-          </button>
-        )}
-      </div>
-
-      {isLoading ? (
-        <LoadingState label="Loading notifications..." />
-      ) : error ? (
-        <ErrorState
-          message={error instanceof Error ? error.message : 'Failed to load notifications'}
-          onRetry={() => void refetch()}
-        />
-      ) : notifications.length === 0 ? (
-        <EmptyState
-          title="All caught up"
-          description="You have no notifications for this organization."
-        />
-      ) : (
-        <ul className="space-y-3">
-          {notifications.map((n) => (
-            <li
-              key={n.id}
-              className={`flex items-start justify-between gap-4 rounded-xl border p-4 ${
-                n.readAt
-                  ? 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
-                  : 'border-brand-300 bg-brand-50/50 dark:border-brand-700/60 dark:bg-brand-600/10'
-              }`}
+    <div className="max-w-4xl space-y-6">
+      <PageHeader
+        title="Notifications"
+        description={data && (unreadCount === 0 ? 'All read' : `${unreadCount} unread`)}
+        actions={
+          <>
+            <Select
+              aria-label="Show notifications"
+              value={unreadOnly ? 'unread' : ''}
+              onChange={(e) => url.set({ show: e.target.value })}
             >
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {n.title}
-                </h2>
-                <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{n.body}</p>
-                <p className="mt-1.5 text-xs text-slate-400">
-                  {new Date(n.createdAt).toLocaleString()}
-                </p>
-              </div>
-              {!n.readAt && (
-                <button
-                  type="button"
-                  onClick={() => markReadMutation.mutate(n.id)}
-                  className="shrink-0 rounded-md bg-brand-600 px-3 py-1 text-xs font-semibold text-white hover:bg-brand-700"
-                >
-                  Mark read
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
+              <option value="">All</option>
+              <option value="unread">Unread only</option>
+            </Select>
+            <Button
+              variant="secondary"
+              disabled={unreadCount === 0}
+              pending={markAll.isPending}
+              onClick={() => markAll.mutate()}
+            >
+              Mark all read
+            </Button>
+          </>
+        }
+      />
+
+      <Panel aria-label="Notification list" flush>
+        {error ? (
+          <div className="p-4">
+            <ErrorState
+              title="Notifications could not be loaded"
+              message={errorMessage(error, 'Failed to load notifications')}
+              onRetry={() => void refetch()}
+            />
+          </div>
+        ) : isPending ? (
+          <LoadingState label="Loading notifications..." />
+        ) : notifications.length === 0 ? (
+          <EmptyState
+            title={unreadOnly ? 'Nothing unread' : 'No notifications yet'}
+            description="You will hear about tasks assigned to you, comments and due dates."
+          />
+        ) : (
+          <ul className="divide-y divide-line">
+            {notifications.map((n) => {
+              const taskId = typeof n.metadata?.taskId === 'string' ? n.metadata.taskId : null;
+              return (
+                <li key={n.id} className="flex items-start gap-3 py-3 pl-4 pr-2">
+                  <span
+                    aria-hidden="true"
+                    className={cx(
+                      'mt-1.5 h-2 w-2 shrink-0 rounded-full',
+                      n.readAt ? 'bg-transparent' : 'bg-accent',
+                    )}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <h2 className={n.readAt ? 'text-ink-2' : 'font-semibold'}>
+                      {!n.readAt && <span className="sr-only">Unread: </span>}
+                      {n.title}
+                    </h2>
+                    <p className="break-words text-ink-2">{n.body}</p>
+                    <p className="mt-0.5 text-xs text-ink-3">{formatDateTime(n.createdAt)}</p>
+                    <div className="mt-1 flex gap-4">
+                      {taskId && (
+                        <Link
+                          href={`/tasks?task=${taskId}`}
+                          onClick={() => !n.readAt && markRead.mutate(n.id)}
+                          className="rounded-sm py-1 font-medium text-accent hover:underline"
+                        >
+                          Open task
+                        </Link>
+                      )}
+                      {!n.readAt && (
+                        <button
+                          type="button"
+                          disabled={markRead.isPending}
+                          onClick={() => markRead.mutate(n.id)}
+                          className="rounded-sm py-1 font-medium text-accent hover:underline"
+                        >
+                          Mark read
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <IconButton
+                    label={`Delete notification: ${n.title}`}
+                    danger
+                    disabled={remove.isPending}
+                    onClick={() => remove.mutate(n.id)}
+                  >
+                    <Trash2 className="h-4 w-4" aria-hidden={true} />
+                  </IconButton>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {data?.pagination && (
+          <Pagination {...data.pagination} onChange={url.setOffset} noun="Notification" />
+        )}
+      </Panel>
     </div>
   );
 }

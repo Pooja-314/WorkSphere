@@ -70,6 +70,9 @@ function mockOrgAuth(orgId: string, name = 'Acme Alpha') {
     createOrganization: vi.fn(),
     switchOrganization: vi.fn(),
     refreshSession: vi.fn(),
+    sessionError: null,
+    reloadOrganizations: vi.fn().mockResolvedValue(undefined),
+    updateProfile: vi.fn(),
   });
 }
 
@@ -100,6 +103,9 @@ describe('TasksPage status filter persistence', () => {
     vi.spyOn(apiClient, 'get').mockImplementation(async (path: string) => {
       if (path.includes('/projects?')) {
         return { projects: [MOCK_PROJECT] };
+      }
+      if (path.includes('/members')) {
+        return { members: [] };
       }
       return { tasks: [] };
     });
@@ -207,15 +213,13 @@ describe('TasksPage status filter persistence', () => {
 
     await waitFor(() => {
       expect(getSpy).toHaveBeenCalledWith(
-        `/organizations/${ORG_A_ID}/projects/${PROJECT_ID}/tasks?limit=50&status=IN_PROGRESS`,
+        `/organizations/${ORG_A_ID}/tasks?limit=25&status=IN_PROGRESS`,
       );
     });
     const taskRequests = getSpy.mock.calls
       .map(([path]) => path)
       .filter((path) => path.includes('/tasks?'));
-    expect(taskRequests).not.toContain(
-      `/organizations/${ORG_A_ID}/projects/${PROJECT_ID}/tasks?limit=50`,
-    );
+    expect(taskRequests).not.toContain(`/organizations/${ORG_A_ID}/tasks?limit=25`);
   });
 
   it('stores and restores each organization filter independently when switching organizations', async () => {
@@ -240,5 +244,57 @@ describe('TasksPage status filter persistence', () => {
     expect(replaceMock).toHaveBeenCalledWith('/tasks?status=BLOCKED', { scroll: false });
     expect(readSavedStatusFilter(ORG_A_ID)).toBe('IN_PROGRESS');
     expect(readSavedStatusFilter(ORG_B_ID)).toBe('BLOCKED');
+  });
+
+  it('opens an Overdue link unfiltered by the remembered status', async () => {
+    writeSavedStatusFilter(ORG_A_ID, 'DONE');
+    currentSearchParams = new URLSearchParams('state=overdue');
+    const getSpy = vi.spyOn(apiClient, 'get');
+    renderTasksPage();
+
+    await waitFor(() => {
+      expect(getSpy).toHaveBeenCalledWith(
+        `/organizations/${ORG_A_ID}/tasks?limit=25&state=overdue`,
+      );
+    });
+    expect(screen.getByLabelText(/filter by status/i)).toHaveValue('ALL');
+  });
+
+  it('opens a linked task even when it is not in the list', async () => {
+    currentSearchParams = new URLSearchParams('task=t-77');
+    vi.spyOn(apiClient, 'get').mockImplementation(async (path: string) => {
+      if (path.endsWith('/tasks/t-77')) {
+        return {
+          task: {
+            id: 't-77',
+            organizationId: ORG_A_ID,
+            projectId: PROJECT_ID,
+            milestoneId: null,
+            parentTaskId: null,
+            assigneeId: null,
+            title: 'Opened from a notification',
+            description: null,
+            status: 'TODO',
+            priority: 'LOW',
+            dueDate: null,
+            version: 1,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        };
+      }
+      return {
+        projects: [MOCK_PROJECT],
+        members: [],
+        tasks: [],
+        comments: [],
+        attachments: [],
+        activities: [],
+        milestones: [],
+      };
+    });
+    renderTasksPage();
+    expect(await screen.findByRole('dialog', { name: 'Task details' })).toBeInTheDocument();
+    expect(screen.getByText('Opened from a notification')).toBeInTheDocument();
   });
 });

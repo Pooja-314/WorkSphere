@@ -1,109 +1,125 @@
 'use client';
 
 import React from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { AuditTable } from '@/components/AuditTable';
 import { EmptyState, ErrorState, LoadingState } from '@/components/StateViews';
+import { Button, PageHeader, Pagination, Panel, Select } from '@/components/ui';
 import { apiClient } from '@/lib/apiClient';
 import { useAuth } from '@/lib/authContext';
+import { errorMessage, humanize } from '@/lib/format';
+import { useMembers } from '@/lib/queries';
 import { canReadAuditLogs } from '@/lib/rbac';
-import type { AuditLogDto } from '@/lib/types';
+import type { AuditLogDto, PaginationMeta } from '@/lib/types';
+import { toQuery, useUrlState } from '@/lib/useUrlState';
+
+const PAGE_SIZE = 25;
+const RESOURCE_TYPES = [
+  'organization',
+  'membership',
+  'invitation',
+  'team',
+  'project',
+  'milestone',
+  'task',
+  'workflow_rule',
+  'webhook_endpoint',
+];
 
 export default function AuditLogsPage() {
   const { activeOrganization, activeRole } = useAuth();
   const orgId = activeOrganization?.id;
   const canRead = canReadAuditLogs(activeRole);
+  const { members, nameOf } = useMembers(canRead ? orgId : null);
+  const url = useUrlState();
 
-  const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['audit-logs', orgId],
+  const query = toQuery({
+    limit: PAGE_SIZE,
+    offset: url.offset || undefined,
+    resourceType: url.get('type'),
+    actorId: url.get('who'),
+  });
+  const { data, isPending, error, refetch } = useQuery({
+    queryKey: ['audit-logs', orgId, query],
     queryFn: () =>
-      apiClient.get<{ logs: AuditLogDto[] }>(`/organizations/${orgId}/audit-logs?limit=50`),
+      apiClient.get<{ logs: AuditLogDto[]; pagination?: PaginationMeta }>(
+        `/organizations/${orgId}/audit-logs?${query}`,
+      ),
     enabled: Boolean(orgId && canRead),
+    placeholderData: keepPreviousData,
   });
 
   if (!canRead) {
     return (
-      <ErrorState
-        title="Access Restricted"
-        message="Organization audit logs are restricted to OWNER and AUDITOR roles."
-      />
+      <ErrorState title="Access restricted" message="Owners and auditors can see the audit log." />
     );
   }
 
   const logs = data?.logs ?? [];
+  const isFiltered = Boolean(url.get('type') || url.get('who'));
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-          Organization Audit Logs
-        </h1>
-        <p className="text-sm text-slate-600 dark:text-slate-400">
-          Immutable security and mutation trail scoped to {activeOrganization?.name}.
-        </p>
-      </div>
-
-      {isLoading ? (
-        <LoadingState label="Loading audit logs..." />
-      ) : error ? (
-        <ErrorState
-          message={error instanceof Error ? error.message : 'Failed to load audit logs'}
-          onRetry={() => void refetch()}
-        />
-      ) : logs.length === 0 ? (
-        <EmptyState
-          title="No audit entries yet"
-          description="Actions performed within this organization will appear here."
-        />
-      ) : (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-          <table className="min-w-full divide-y divide-slate-200 text-xs dark:divide-slate-800">
-            <thead className="bg-slate-50 dark:bg-slate-800/60">
-              <tr>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-600 dark:text-slate-300"
-                >
-                  Timestamp
-                </th>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-600 dark:text-slate-300"
-                >
-                  Action
-                </th>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-600 dark:text-slate-300"
-                >
-                  Resource
-                </th>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-600 dark:text-slate-300"
-                >
-                  Correlation ID
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-              {logs.map((log) => (
-                <tr key={log.id}>
-                  <td className="whitespace-nowrap px-4 py-3 text-slate-500">
-                    {new Date(log.createdAt).toLocaleString()}
-                  </td>
-                  <td className="px-4 py-3 font-mono font-medium text-slate-900 dark:text-slate-100">
-                    {log.action}
-                  </td>
-                  <td className="px-4 py-3 text-slate-600 dark:text-slate-300">
-                    {log.resourceType}
-                  </td>
-                  <td className="px-4 py-3 font-mono text-slate-500">{log.correlationId ?? '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <PageHeader
+        title="Audit log"
+        description="Changes to people, projects and settings. Entries cannot be edited or deleted."
+      />
+      <Panel aria-label="Audit log" flush>
+        <div className="flex flex-wrap gap-2 border-b border-line p-3">
+          <Select
+            aria-label="Filter by type"
+            value={url.get('type')}
+            onChange={(e) => url.set({ type: e.target.value })}
+          >
+            <option value="">Everything</option>
+            {RESOURCE_TYPES.map((type) => (
+              <option key={type} value={type}>
+                {humanize(type)}
+              </option>
+            ))}
+          </Select>
+          <Select
+            aria-label="Filter by person"
+            value={url.get('who')}
+            onChange={(e) => url.set({ who: e.target.value })}
+          >
+            <option value="">Anyone</option>
+            {members.map((m) => (
+              <option key={m.userId} value={m.userId}>
+                {m.fullName}
+              </option>
+            ))}
+          </Select>
         </div>
-      )}
+        {error ? (
+          <div className="p-4">
+            <ErrorState
+              title="The audit log could not be loaded"
+              message={errorMessage(error, 'Failed to load audit logs')}
+              onRetry={() => void refetch()}
+            />
+          </div>
+        ) : isPending ? (
+          <LoadingState label="Loading audit logs..." rows={6} />
+        ) : logs.length === 0 ? (
+          <EmptyState
+            title={isFiltered ? 'No entries match' : 'No entries yet'}
+            description="Changes made in this organization are recorded here."
+            action={
+              isFiltered && (
+                <Button variant="secondary" onClick={() => url.set({ type: '', who: '' })}>
+                  Clear filters
+                </Button>
+              )
+            }
+          />
+        ) : (
+          <AuditTable logs={logs} actorName={nameOf} />
+        )}
+        {data?.pagination && (
+          <Pagination {...data.pagination} onChange={url.setOffset} noun="Entry" />
+        )}
+      </Panel>
     </div>
   );
 }

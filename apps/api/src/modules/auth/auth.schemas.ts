@@ -34,6 +34,9 @@ export const loginBodySchema = z
   })
   .strict();
 
+export const updateProfileBodySchema = registerBodySchema.pick({ fullName: true }).strict();
+
+export type UpdateProfileBody = z.infer<typeof updateProfileBodySchema>;
 export type RegisterBody = z.infer<typeof registerBodySchema>;
 export type LoginBody = z.infer<typeof loginBodySchema>;
 

@@ -184,7 +184,7 @@ function parseIntent(envelope: ValidatedOutboxEnvelope): ResolvedNotificationInt
         type: 'TASK_STATUS_CHANGED',
         buildMessage: (taskTitle) => ({
           title: 'Task status updated',
-          body: `Task "${taskTitle}" status changed to ${parsed.data.newValues.status}.`,
+          body: `Task "${taskTitle}" moved to ${parsed.data.newValues.status.toLowerCase().replace(/_/g, ' ')}.`,
         }),
         metadata: {
           taskId: parsed.data.taskId,

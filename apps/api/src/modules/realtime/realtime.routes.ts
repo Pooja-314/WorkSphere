@@ -211,12 +211,49 @@ export function createRealtimeRouter(
 
       try {
         // Subscribe BEFORE flushing headers so capacity errors return clean JSON 503.
+        const waiting: RealtimeEvent[] = [];
+        let delivering = false;
+        // Access is checked after each event arrives and before it is written, so someone
+        // removed from the organization gets nothing more on a stream they left open.
+        // Events that arrive together share one check.
+        const deliverWaiting = async (): Promise<void> => {
+          if (delivering) {
+            return;
+          }
+          delivering = true;
+          try {
+            while (waiting.length > 0 && !terminated && !cleanedUp) {
+              const batch = waiting.splice(0);
+              const allowed = await verifyActiveStreamAuthorization(
+                dbPools,
+                organizationId,
+                userId,
+                initialRole,
+              );
+              if (!allowed) {
+                terminateRevokedStream();
+                return;
+              }
+              for (const event of batch) {
+                if (!terminated && !cleanedUp) {
+                  writeSseEvent(res, event.type, event, event.id);
+                }
+              }
+            }
+          } catch {
+            // Fail closed on authorization verification errors
+            terminateRevokedStream();
+          } finally {
+            delivering = false;
+          }
+        };
         const onEvent = (event: RealtimeEvent): void => {
           // Defense-in-depth tenant & termination assertion
           if (terminated || cleanedUp || event.organizationId !== organizationId) {
             return;
           }
-          writeSseEvent(res, event.type, event, event.id);
+          waiting.push(event);
+          void deliverWaiting();
         };
 
         unsubscribe = bus.subscribe(organizationId, onEvent);

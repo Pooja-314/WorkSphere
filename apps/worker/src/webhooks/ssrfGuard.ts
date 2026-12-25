@@ -186,7 +186,8 @@ export async function validateAndResolveWebhookUrl(
         ? await options.lookup(hostname)
         : await dns.lookup(hostname, { all: true, verbatim: true });
     } catch {
-      throw new SsrfBlockedError(`Failed to resolve webhook hostname "${hostname}"`);
+      // A failed lookup is often brief, so it is an ordinary error that gets retried
+      throw new Error(`Failed to resolve webhook hostname "${hostname}"`);
     }
   }
 

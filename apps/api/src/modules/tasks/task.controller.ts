@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { UnauthorizedError } from '../../lib/errors.js';
 import type {
   CreateTaskBody,
+  ListOrgTasksQuery,
   ListTaskActivitiesQuery,
   ListTasksQuery,
   UpdateTaskBody,
@@ -52,6 +53,25 @@ export class TaskController {
         req.tenant,
         req.params.projectId as string,
         req.query as unknown as ListTasksQuery,
+      );
+      res.status(200).json({ ...result, requestId: req.requestId });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public readonly listOrgTasks = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      if (!req.tenant) {
+        throw new UnauthorizedError('Tenant context required', 'UNAUTHORIZED');
+      }
+      const result = await this.taskService.listOrgTasks(
+        req.tenant,
+        req.query as unknown as ListOrgTasksQuery,
       );
       res.status(200).json({ ...result, requestId: req.requestId });
     } catch (error) {

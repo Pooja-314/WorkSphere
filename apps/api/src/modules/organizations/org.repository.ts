@@ -236,6 +236,49 @@ export class OrganizationRepository {
     return (res.rowCount ?? 0) === 1;
   }
 
+  /**
+   * Unassigns every task held by a departing member, bumping `version` and
+   * recording the change in the task timeline like any other reassignment.
+   */
+  public async unassignMemberTasks(
+    client: PoolClient,
+    params: { organizationId: string; targetUserId: string; actorId: string; requestId: string },
+  ): Promise<number> {
+    const res = await client.query(
+      `WITH unassigned AS (
+         UPDATE public.tasks
+         SET assignee_id = NULL, version = version + 1, updated_at = now()
+         WHERE organization_id = $1 AND assignee_id = $2
+         RETURNING id, version
+       )
+       INSERT INTO public.task_activities
+         (organization_id, task_id, actor_id, action, old_values, new_values, task_version, request_id)
+       SELECT $1, id, $3, 'TASK_ASSIGNED',
+              jsonb_build_object('assigneeId', $2::uuid), '{"assigneeId": null}'::jsonb, version, $4
+       FROM unassigned`,
+      [params.organizationId, params.targetUserId, params.actorId, params.requestId],
+    );
+    return res.rowCount ?? 0;
+  }
+
+  /** An unused invitation would otherwise let a removed person straight back in. */
+  public async deletePendingInvitationsFor(
+    client: PoolClient,
+    organizationId: string,
+    userId: string,
+  ): Promise<number> {
+    const res = await client.query(
+      `DELETE FROM public.invitations i
+       USING public.users u
+       WHERE i.organization_id = $1
+         AND u.id = $2
+         AND pg_catalog.lower(i.email) = pg_catalog.lower(u.email)
+         AND i.accepted_at IS NULL`,
+      [organizationId, userId],
+    );
+    return res.rowCount ?? 0;
+  }
+
   public async deleteMembership(
     client: PoolClient,
     organizationId: string,

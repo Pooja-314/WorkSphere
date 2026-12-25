@@ -6,6 +6,15 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const TASK_PRIORITIES = ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] as const;
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 
+export const TASK_SORT_FIELDS = [
+  'dueDate',
+  'priority',
+  'status',
+  'title',
+  'createdAt',
+  'updatedAt',
+] as const;
+
 /**
  * Maximum nesting depth for subtasks beneath a root task (depth 0 = root task,
  * depth 1 = direct child, ..., depth 5 = deepest permitted subtask).
@@ -83,8 +92,17 @@ export const listTasksQuerySchema = z
     dueBefore: isoDateTimeSchema.optional(),
     dueAfter: isoDateTimeSchema.optional(),
     search: z.string().trim().min(1).max(100).optional(),
+    /** `open` excludes DONE; `overdue` is open and past its due date. */
+    state: z.enum(['open', 'overdue']).optional(),
+    sort: z.enum(TASK_SORT_FIELDS).default('dueDate'),
+    order: z.enum(['asc', 'desc']).default('asc'),
   })
   .strict();
+
+/** Same filters across every project in the organization. */
+export const listOrgTasksQuerySchema = listTasksQuerySchema.extend({
+  projectId: z.string().uuid('Invalid projectId').optional(),
+});
 
 export const listTaskActivitiesQuerySchema = z
   .object({
@@ -96,6 +114,7 @@ export const listTaskActivitiesQuerySchema = z
 export type CreateTaskBody = z.infer<typeof createTaskBodySchema>;
 export type UpdateTaskBody = z.infer<typeof updateTaskBodySchema>;
 export type ListTasksQuery = z.infer<typeof listTasksQuerySchema>;
+export type ListOrgTasksQuery = z.infer<typeof listOrgTasksQuerySchema>;
 export type ListTaskActivitiesQuery = z.infer<typeof listTaskActivitiesQuerySchema>;
 
 export interface TaskDto {

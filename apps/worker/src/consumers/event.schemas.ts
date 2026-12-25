@@ -79,6 +79,8 @@ export const NON_NOTIFICATION_EVENT_TYPES = new Set<string>([
   'comment.updated',
   'comment.deleted',
   'attachment.deleted',
+  'member.invited',
+  'member.joined',
 ]);
 
 export type ValidatedOutboxEnvelope = z.infer<typeof outboxJobEnvelopeSchema>;

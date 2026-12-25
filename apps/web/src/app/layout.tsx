@@ -1,21 +1,28 @@
 import type { Metadata } from 'next';
 import React from 'react';
+import '@fontsource-variable/public-sans/index.css';
 import { AppProviders } from '@/components/AppProviders';
+import { THEME_STORAGE_KEY } from '@/lib/theme';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'WorkSphere — Multi-Tenant Project Management & Workflow Automation',
-  description:
-    'Enterprise-grade multi-tenant workspace for projects, tasks, workflow automation, outbound webhooks, and audit governance.',
+  title: { default: 'WorkSphere', template: '%s · WorkSphere' },
+  description: 'Projects, tasks and automation for teams that work across organizations.',
 };
+
+/** Runs before first paint so a saved or system theme never flashes the wrong colours. */
+const applyThemeScript = `try{var t=localStorage.getItem('${THEME_STORAGE_KEY}');if(t==='dark'||(t!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.classList.add('dark')}catch(e){}`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className="dark" suppressHydrationWarning>
-      <body className="min-h-screen font-sans">
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: applyThemeScript }} />
+      </head>
+      <body className="min-h-screen">
         <a
           href="#main-content"
-          className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-brand-600 focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white"
+          className="sr-only rounded bg-ink px-4 py-2 font-medium text-canvas focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50"
         >
           Skip to main content
         </a>

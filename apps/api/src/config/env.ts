@@ -271,6 +271,7 @@ const envSchema = z
     EMAIL_PROVIDER: z.enum(['smtp', 'resend', 'memory']).default('smtp'),
     SMTP_HOST: z.string().min(1).default('127.0.0.1'),
     SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(1025),
+    RESEND_API_KEY: z.string().default(''),
     SMTP_USER: z.string().default(''),
     SMTP_PASS: z.string().default(''),
     EMAIL_FROM: z.string().email().default('noreply@worksphere.local'),
@@ -291,8 +292,11 @@ const envSchema = z
       .max(50 * 1024 * 1024)
       .default(10 * 1024 * 1024),
 
+    /** Proxies in front of the API. Too few and everyone shares one rate limit; too many and clients can fake their address. */
+    TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).default(1),
+
     RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(60_000),
-    RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().min(1).default(100),
+    RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().min(1).default(300),
     AUTH_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().min(1).default(20),
 
     WEBHOOK_ENCRYPTION_KEYS: z.string().optional(),
@@ -354,6 +358,13 @@ const envSchema = z
         code: z.ZodIssueCode.custom,
         path: ['COOKIE_SECURE'],
         message: 'COOKIE_SECURE must be true when NODE_ENV=production',
+      });
+    }
+    if (data.EMAIL_PROVIDER === 'resend' && data.RESEND_API_KEY === '') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['RESEND_API_KEY'],
+        message: 'RESEND_API_KEY is required when EMAIL_PROVIDER=resend',
       });
     }
     if (data.NODE_ENV === 'production' && !data.WEBHOOK_ENCRYPTION_KEYS) {

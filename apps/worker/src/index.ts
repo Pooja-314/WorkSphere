@@ -62,7 +62,9 @@ async function main(): Promise<void> {
   });
 
   const mailer = createWorkerMailer(env);
-  const workflowProcessor = new WorkflowProcessor(db, mailer, logger);
+  const workflowProcessor = new WorkflowProcessor(db, mailer, logger, undefined, undefined, {
+    timeoutMs: env.WEBHOOK_DELIVERY_TIMEOUT_MS,
+  });
   const workflowWorker = createWorkflowWorker({
     redisUrl: env.REDIS_URL,
     queuePrefix: env.BULLMQ_QUEUE_PREFIX,

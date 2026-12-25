@@ -1,4 +1,4 @@
-import net from 'node:net';
+import nodemailer, { type Transporter } from 'nodemailer';
 import type { WorkerEnv } from '../config/env.js';
 
 export interface WorkerEmailMessage {
@@ -24,116 +24,52 @@ export class MemoryWorkerMailer implements WorkerMailer {
 }
 
 /**
- * Minimal zero-dependency RFC-5321 SMTP client for local Mailpit (`127.0.0.1:1025`).
- * Handles multiline SMTP replies, strict timeouts, and deterministic socket cleanup.
+ * SMTP delivery. Without SMTP_USER it talks to a local catcher such as Mailpit.
+ * With one, it signs in and refuses to send unless the connection is encrypted.
+ * Either way it encrypts when the server offers to.
  */
-export class LocalSmtpWorkerMailer implements WorkerMailer {
+export class SmtpWorkerMailer implements WorkerMailer {
+  private readonly transport: Transporter;
+
   constructor(
-    private readonly host: string,
-    private readonly port: number,
+    options: { host: string; port: number; user: string; pass: string },
     private readonly from: string,
-    private readonly timeoutMs = 5_000,
+  ) {
+    this.transport = nodemailer.createTransport({
+      host: options.host,
+      port: options.port,
+      secure: options.port === 465,
+      requireTLS: options.user !== '' && options.port !== 465,
+      ...(options.user === '' ? {} : { auth: { user: options.user, pass: options.pass } }),
+      connectionTimeout: 5_000,
+      greetingTimeout: 5_000,
+      socketTimeout: 5_000,
+    });
+  }
+
+  public async send(message: WorkerEmailMessage): Promise<void> {
+    await this.transport.sendMail({ from: this.from, ...message });
+  }
+}
+
+/** Resend HTTP API (EMAIL_PROVIDER=resend). */
+export class ResendWorkerMailer implements WorkerMailer {
+  constructor(
+    private readonly apiKey: string,
+    private readonly from: string,
+    private readonly endpoint = 'https://api.resend.com/emails',
   ) {}
 
   public async send(message: WorkerEmailMessage): Promise<void> {
-    const safeTo = message.to.replace(/[\r\n]/g, '');
-    const safeSubject = message.subject.replace(/[\r\n]/g, '');
-    const safeFrom = this.from.replace(/[\r\n]/g, '');
-    const body = message.text.replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..');
-
-    await new Promise<void>((resolve, reject) => {
-      const socket = net.createConnection({ host: this.host, port: this.port });
-      socket.setTimeout(this.timeoutMs);
-
-      let settled = false;
-      const cleanup = (): void => {
-        socket.removeAllListeners();
-        if (!socket.destroyed) {
-          socket.destroy();
-        }
-      };
-      const finishOk = (): void => {
-        if (!settled) {
-          settled = true;
-          socket.end();
-          cleanup();
-          resolve();
-        }
-      };
-      const finishErr = (err: Error): void => {
-        if (!settled) {
-          settled = true;
-          cleanup();
-          reject(err);
-        }
-      };
-
-      const steps: Array<{ expectPrefix: string; send?: string }> = [
-        { expectPrefix: '220', send: 'EHLO worksphere.local\r\n' },
-        { expectPrefix: '250', send: `MAIL FROM:<${safeFrom}>\r\n` },
-        { expectPrefix: '250', send: `RCPT TO:<${safeTo}>\r\n` },
-        { expectPrefix: '250', send: 'DATA\r\n' },
-        {
-          expectPrefix: '354',
-          send: [
-            `From: <${safeFrom}>`,
-            `To: <${safeTo}>`,
-            `Subject: ${safeSubject}`,
-            'Content-Type: text/plain; charset=utf-8',
-            '',
-            body,
-            '.',
-            '',
-          ].join('\r\n'),
-        },
-        { expectPrefix: '250', send: 'QUIT\r\n' },
-        { expectPrefix: '221' },
-      ];
-
-      let stepIdx = 0;
-      let buffer = '';
-
-      socket.on('data', (chunk: Buffer) => {
-        buffer += chunk.toString('utf8');
-        while (buffer.includes('\r\n')) {
-          const idx = buffer.indexOf('\r\n');
-          const line = buffer.slice(0, idx);
-          buffer = buffer.slice(idx + 2);
-
-          // Multiline SMTP response (e.g., "250-PIPELINING") continues until "250 "
-          if (line.length >= 4 && line[3] === '-') {
-            continue;
-          }
-
-          const current = steps[stepIdx];
-          if (!current) {
-            finishOk();
-            return;
-          }
-
-          if (!line.startsWith(current.expectPrefix)) {
-            finishErr(new Error(`Unexpected SMTP reply at step ${stepIdx}: ${line.slice(0, 80)}`));
-            return;
-          }
-
-          stepIdx++;
-          if (current.send) {
-            socket.write(current.send);
-          } else {
-            finishOk();
-            return;
-          }
-        }
-      });
-
-      socket.on('timeout', () => finishErr(new Error('SMTP connection timed out')));
-      socket.on('error', (err) => finishErr(err));
-      socket.on('close', () => {
-        if (!settled) {
-          finishErr(new Error('SMTP connection closed unexpectedly'));
-        }
-      });
+    const res = await fetch(this.endpoint, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: this.from, ...message }),
+      signal: AbortSignal.timeout(10_000),
     });
+    if (!res.ok) {
+      throw new Error(`Resend rejected the email with HTTP ${res.status}`);
+    }
   }
 }
 
@@ -141,5 +77,11 @@ export function createWorkerMailer(env: WorkerEnv): WorkerMailer {
   if (env.EMAIL_PROVIDER === 'memory') {
     return new MemoryWorkerMailer();
   }
-  return new LocalSmtpWorkerMailer(env.SMTP_HOST, env.SMTP_PORT, env.EMAIL_FROM);
+  if (env.EMAIL_PROVIDER === 'resend') {
+    return new ResendWorkerMailer(env.RESEND_API_KEY, env.EMAIL_FROM);
+  }
+  return new SmtpWorkerMailer(
+    { host: env.SMTP_HOST, port: env.SMTP_PORT, user: env.SMTP_USER, pass: env.SMTP_PASS },
+    env.EMAIL_FROM,
+  );
 }

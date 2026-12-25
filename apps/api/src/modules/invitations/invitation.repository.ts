@@ -186,6 +186,34 @@ export class InvitationRepository {
     return res.rowCount ?? 0;
   }
 
+  /** Queued in the same transaction, so subscribers hear about it only if it really happened. */
+  public async insertMemberEvent(
+    client: PoolClient,
+    params: {
+      organizationId: string;
+      eventType: 'member.invited' | 'member.joined';
+      invitationId: string;
+      payload: Record<string, unknown>;
+      correlationId: string;
+    },
+  ): Promise<void> {
+    await client.query(
+      `INSERT INTO public.outbox_events (
+         organization_id, event_type, aggregate_type, aggregate_id,
+         payload, correlation_id, idempotency_key, status, attempts
+       )
+       VALUES ($1, $2, 'invitation', $3, $4::jsonb, $5, $6, 'PENDING', 0)`,
+      [
+        params.organizationId,
+        params.eventType,
+        params.invitationId,
+        JSON.stringify({ organizationId: params.organizationId, ...params.payload }),
+        params.correlationId,
+        `${params.eventType}:${params.invitationId}`,
+      ],
+    );
+  }
+
   public async writeTenantAuditLog(
     client: PoolClient,
     params: {

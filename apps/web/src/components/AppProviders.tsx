@@ -1,10 +1,11 @@
 'use client';
 
-import React, { createContext, useContext, useEffect, useState } from 'react';
-import { AuthProvider } from '@/lib/authContext';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { Toaster } from '@/components/ui';
+import { AuthProvider, useAuth } from '@/lib/authContext';
 import { QueryProvider } from '@/lib/queryClient';
-
-type Theme = 'dark' | 'light';
+import { applyTheme, currentTheme, type Theme } from '@/lib/theme';
 
 interface ThemeContextValue {
   theme: Theme;
@@ -12,7 +13,7 @@ interface ThemeContextValue {
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
-  theme: 'dark',
+  theme: 'light',
   toggleTheme: () => {},
 });
 
@@ -20,26 +21,46 @@ export function useTheme(): ThemeContextValue {
   return useContext(ThemeContext);
 }
 
-export function AppProviders({ children }: { children: React.ReactNode }) {
-  const [theme, setTheme] = useState<Theme>('dark');
-
+/** The next person to sign in on this tab must not see anything loaded for the last one. */
+export function ForgetDataOnSignOut() {
+  const userId = useAuth().user?.id;
+  const queryClient = useQueryClient();
+  const previous = useRef(userId);
   useEffect(() => {
-    const root = document.documentElement;
-    if (theme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
+    if (previous.current && previous.current !== userId) {
+      queryClient.clear();
     }
-  }, [theme]);
+    previous.current = userId;
+  }, [queryClient, userId]);
+  return null;
+}
 
-  const toggleTheme = () => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  };
+export function AppProviders({ children }: { children: React.ReactNode }) {
+  const [theme, setTheme] = useState<Theme>('light');
+
+  // The inline script in the root layout has already set the class
+  useEffect(() => setTheme(currentTheme()), []);
+
+  const value = useMemo(
+    () => ({
+      theme,
+      toggleTheme: () => {
+        const next: Theme = theme === 'dark' ? 'light' : 'dark';
+        applyTheme(next);
+        setTheme(next);
+      },
+    }),
+    [theme],
+  );
 
   return (
-    <ThemeContext.Provider value={{ theme, toggleTheme }}>
+    <ThemeContext.Provider value={value}>
       <QueryProvider>
-        <AuthProvider>{children}</AuthProvider>
+        <AuthProvider>
+          <ForgetDataOnSignOut />
+          {children}
+        </AuthProvider>
+        <Toaster />
       </QueryProvider>
     </ThemeContext.Provider>
   );

@@ -12,6 +12,8 @@ import { outboxJobEnvelopeSchema } from '../consumers/event.schemas.js';
 import { WorkerNotificationRepository } from '../consumers/notification.repository.js';
 import { evaluateWorkflowConditions } from './workflow.evaluator.js';
 import type { WorkerMailer } from './workflow.mailer.js';
+import type { SsrfValidationOptions } from '../webhooks/ssrfGuard.js';
+import { sendSignedWebhookRequest } from '../webhooks/webhook.http.js';
 import {
   WorkerWorkflowRepository,
   type ActiveWorkflowRuleRow,
@@ -39,6 +41,19 @@ const sendNotificationActionSchema = z.object({
   sendEmail: z.boolean().default(false),
 });
 
+const dispatchWebhookActionSchema = z.object({
+  targetUrl: z.string().url(),
+  eventName: z.string().min(1).max(100),
+});
+
+/** RFC 2606 documentation hosts. The old rule form saved one of these for every webhook rule. */
+const PLACEHOLDER_HOST = /(^|\.)example\.(com|net|org)$/i;
+
+export interface WorkflowWebhookOptions {
+  timeoutMs: number;
+  ssrfOptions?: SsrfValidationOptions;
+}
+
 export interface WorkflowProcessResult {
   status: 'PROCESSED' | 'NO_TRIGGER' | 'SKIPPED_LOOP_GUARD' | 'SKIPPED_RESOURCE_MISSING';
   evaluatedRules: number;
@@ -57,6 +72,7 @@ export class WorkflowProcessor {
     private readonly logger?: Logger,
     workflowRepo?: WorkerWorkflowRepository,
     notifRepo?: WorkerNotificationRepository,
+    private readonly webhookOptions: WorkflowWebhookOptions = { timeoutMs: 5000 },
   ) {
     this.workflowRepo = workflowRepo ?? new WorkerWorkflowRepository();
     this.notifRepo = notifRepo ?? new WorkerNotificationRepository();
@@ -186,6 +202,8 @@ export class WorkflowProcessor {
           ? envelope.payload.authorId
           : null;
 
+    // Sent after the transaction commits so a slow receiver never holds a database lock
+    let pendingWebhook: { targetUrl: string; eventName: string; body: string } | null = null;
     let pendingEmail: { to: string; subject: string; text: string; deliveryId: string } | null =
       null;
     let executionId: string | null = null;
@@ -291,20 +309,41 @@ export class WorkflowProcessor {
             }
           }
         } else if (rule.action_type === 'DISPATCH_WEBHOOK') {
-          // Recorded deterministically in execution log without untrusted outbound SSRF
-          this.logger?.info(
-            {
+          const cfg = dispatchWebhookActionSchema.parse(rule.action_config);
+          if (PLACEHOLDER_HOST.test(new URL(cfg.targetUrl).hostname)) {
+            throw new Error('Set a webhook address for this rule. It still has a placeholder.');
+          }
+          const task = await this.workflowRepo.findTaskFullContext(
+            client,
+            envelope.organizationId,
+            taskId,
+          );
+          if (!task) {
+            throw new Error('Task no longer exists');
+          }
+          pendingWebhook = {
+            targetUrl: cfg.targetUrl,
+            eventName: cfg.eventName,
+            body: JSON.stringify({
+              event: cfg.eventName,
               organizationId: envelope.organizationId,
               workflowRuleId: rule.id,
-              triggerEventId,
-              correlationId: envelope.correlationId,
-            },
-            'Workflow DISPATCH_WEBHOOK action evaluated',
-          );
+              triggeredBy: envelope.eventType,
+              occurredAt: envelope.createdAt,
+              task: {
+                id: task.id,
+                projectId: task.project_id,
+                title: task.title,
+                status: task.status,
+                priority: task.priority,
+                assigneeId: task.assignee_id,
+              },
+            }),
+          };
         }
 
-        // If no external email dispatch is pending, mark SUCCEEDED atomically inside tx
-        if (!pendingEmail) {
+        // With nothing left to send, mark SUCCEEDED atomically inside tx
+        if (!pendingEmail && !pendingWebhook) {
           await this.workflowRepo.markExecutionSucceeded(
             client,
             envelope.organizationId,
@@ -334,6 +373,10 @@ export class WorkflowProcessor {
         return 'FAILED' as const;
       }
     });
+
+    if (txResult === 'EXECUTED' && pendingWebhook && executionId) {
+      return this.sendRuleWebhook(envelope.organizationId, executionId, pendingWebhook);
+    }
 
     if (txResult !== 'EXECUTED' || !pendingEmail || !executionId) {
       return txResult;
@@ -379,6 +422,35 @@ export class WorkflowProcessor {
       });
       return 'FAILED';
     }
+  }
+
+  /** One attempt, with the same DNS pinning and private-address checks as endpoint deliveries. */
+  private async sendRuleWebhook(
+    organizationId: string,
+    executionId: string,
+    webhook: { targetUrl: string; eventName: string; body: string },
+  ): Promise<'EXECUTED' | 'FAILED'> {
+    let failure: string | null = null;
+    try {
+      const response = await sendSignedWebhookRequest({
+        url: webhook.targetUrl,
+        body: webhook.body,
+        headers: { 'X-WorkSphere-Event': webhook.eventName, 'X-WorkSphere-Delivery': executionId },
+        ...this.webhookOptions,
+      });
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        failure = `Webhook receiver returned HTTP ${response.statusCode}`;
+      }
+    } catch (err) {
+      failure = err instanceof Error ? err.message : 'Webhook request failed';
+    }
+
+    await this.db.withTenantTx(organizationId, (client) =>
+      failure === null
+        ? this.workflowRepo.markExecutionSucceeded(client, organizationId, executionId)
+        : this.workflowRepo.markExecutionFailed(client, organizationId, executionId, failure),
+    );
+    return failure === null ? 'EXECUTED' : 'FAILED';
   }
 }
 
