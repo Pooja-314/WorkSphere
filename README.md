@@ -6,6 +6,20 @@ WorkSphere is an enterprise-oriented SaaS platform enabling multiple organizatio
 
 ---
 
+## Problem
+
+Companies that share one project tool must never see each other's work, even when a developer forgets a filter. WorkSphere puts that guarantee in the database, and applies the same rule to files, live updates and background jobs.
+
+## Key features
+
+- Organizations, teams, projects, milestones, tasks, comments and attachments, with five roles
+- Row-level security enforced by PostgreSQL for a role that cannot bypass it
+- Live updates, workflow rules, signed webhooks with retries, reminders
+- Conflict detection when two people edit the same task
+- Append-only audit log
+
+**Demonstration video:** not published yet. The recording script is in [docs/demo-script.md](docs/demo-script.md); add the YouTube link here after uploading.
+
 ## Architecture Overview
 
 WorkSphere uses a modular multi-service architecture with clear ownership boundaries:
@@ -258,3 +272,23 @@ See [docs/assessments/A14-production-deployment.md](docs/assessments/A14-product
 | **Rate Limits**                | Counted in memory per API process, so limits multiply with the number of API instances.                                                                                                                                                                                                                                                                                                        |
 | **Task Immutability**          | `DELETE /api/v1/organizations/:orgId/tasks/:taskId` intentionally returns `409 TASK_HAS_ACTIVITY_HISTORY` once immutable `task_activities` rows exist (preserving the append-only audit timeline); mark tasks `DONE` or `BLOCKED` instead.                                                                                                                                                     |
 | **Cloud Deployment & Metrics** | Local 9-service Docker stack, authenticated `/metrics` endpoints (API + FastAPI), backup/restore verification (`docs/evidence/backup-restore-verification.log`), and 6/6 executable A15 incident drills (`docs/evidence/incident-drills.log`) are verified locally. Live GitHub Actions execution, GHCR publishing, and public cloud staging/production hosting remain external rollout steps. |
+
+## Tenant isolation check
+
+```bash
+cd apps/api
+npm test -- tenant-isolation realtime-redis
+```
+
+`tenant-isolation.integration.test.ts` reads the published API description and calls **every** organization endpoint as the owner of another organization, then tries direct SQL, file download and the platform audit log. Endpoints added to the API description are covered automatically. Background jobs are covered in `apps/worker/tests/integration/domain-consumer.integration.test.ts`.
+
+## What is simulated
+
+| Area                 | Status           | What it really does                                                   |
+| -------------------- | ---------------- | --------------------------------------------------------------------- |
+| Tenant isolation     | Real             | PostgreSQL row-level security, checked by the tests below             |
+| Object storage       | Real             | S3 protocol, tested against MinIO                                     |
+| Live updates, queues | Real             | Redis through `ioredis` and BullMQ                                    |
+| Billing              | **Simulated**    | Signed sandbox webhooks. No payment provider.                         |
+| Email                | Real SMTP, local | Goes to Mailpit in development. Not tested with a real mail provider. |
+| Password reset       | Not implemented  | See the limitations above                                             |
