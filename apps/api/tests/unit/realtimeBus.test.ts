@@ -2,7 +2,7 @@ import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { TenantEventBus } from '../../src/modules/realtime/realtime.bus.js';
 
-/** Stands in for Redis: records the order of the commands on each connection. */
+/** Stands in for Redis: answers and records the order of the commands on each connection. */
 async function startRedis() {
   const connections: string[][] = [];
   const server = net.createServer((socket) => {
@@ -10,8 +10,13 @@ async function startRedis() {
     connections.push(commands);
     socket.on('error', () => undefined);
     socket.on('data', (chunk) => {
-      const found: string[] = chunk.toString().match(/\b(AUTH|SELECT|PUBLISH|PSUBSCRIBE)\b/g) ?? [];
+      const text = chunk.toString();
+      const found = (text.match(/\b(AUTH|SELECT|PUBLISH|PSUBSCRIBE)\b/gi) ?? []).map((name) =>
+        name.toUpperCase(),
+      );
       commands.push(...found);
+      // The client waits for an answer to every command before it publishes
+      socket.write('+OK\r\n'.repeat((text.match(/^\*\d+\r$/gm) ?? []).length));
       if (found.includes('PUBLISH')) socket.end(); // The next publish has to reconnect
     });
   });

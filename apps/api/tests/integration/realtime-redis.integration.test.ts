@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import '../../../../tests/support/integration.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Redis } from 'ioredis';
 import {
@@ -7,7 +7,7 @@ import {
   type RealtimeEvent,
 } from '../../src/modules/realtime/realtime.bus.js';
 
-const adminUrl = process.env.REDIS_URL ?? 'redis://127.0.0.1:6379';
+const adminUrl = process.env.REDIS_URL!;
 
 async function eventually(check: () => boolean, timeoutMs = 5_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;

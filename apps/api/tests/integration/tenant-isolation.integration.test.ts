@@ -1,6 +1,6 @@
+import '../../../../tests/support/integration.js';
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
-import dotenv from 'dotenv';
 import request from 'supertest';
 import { parseEnv } from '../../src/config/env.js';
 import { createDbPools, type DbPools } from '../../src/db/dbPools.js';
@@ -8,8 +8,6 @@ import { createLogger } from '../../src/lib/logger.js';
 import { createObjectStorage } from '../../src/lib/storage.js';
 import { createApp } from '../../src/app.js';
 import { signAccessToken } from '../../src/modules/auth/auth.crypto.js';
-
-dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
 
 /** Ids from prisma/seed-constants.ts */
 const IDS = {
