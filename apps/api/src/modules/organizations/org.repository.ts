@@ -279,6 +279,36 @@ export class OrganizationRepository {
     return res.rowCount ?? 0;
   }
 
+  /**
+   * Turns off every address this person chose for the organization's data. The worker refuses them
+   * too, but switched off is what the remaining managers see and can act on.
+   */
+  public async disableWebhooksAuthorizedBy(
+    client: PoolClient,
+    organizationId: string,
+    userId: string,
+  ): Promise<{ disabledWebhookIds: string[]; disabledWorkflowRuleIds: string[] }> {
+    const endpoints = await client.query<{ id: string }>(
+      `UPDATE public.webhook_endpoints
+       SET is_active = false, updated_at = now()
+       WHERE organization_id = $1 AND authorized_by_id = $2 AND is_active = true
+       RETURNING id`,
+      [organizationId, userId],
+    );
+    const rules = await client.query<{ id: string }>(
+      `UPDATE public.workflow_rules
+       SET is_active = false, updated_at = now()
+       WHERE organization_id = $1 AND authorized_by_id = $2 AND is_active = true
+         AND action_type = 'DISPATCH_WEBHOOK'
+       RETURNING id`,
+      [organizationId, userId],
+    );
+    return {
+      disabledWebhookIds: endpoints.rows.map((row) => row.id),
+      disabledWorkflowRuleIds: rules.rows.map((row) => row.id),
+    };
+  }
+
   public async deleteMembership(
     client: PoolClient,
     organizationId: string,

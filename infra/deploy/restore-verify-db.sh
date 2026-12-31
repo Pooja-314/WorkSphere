@@ -2,9 +2,9 @@
 # =============================================================================
 # WorkSphere Automated PostgreSQL Restore-Verification Script
 #
-# Verifies SHA-256 integrity of a pg_dump archive, restores it into an isolated
-# temporary database, asserts schema/table/row/RLS invariants, and drops the
-# temporary database unconditionally on exit.
+# Restores an archive with restore-db.sh into an isolated temporary database,
+# asserts schema/table/row/RLS invariants, and drops the temporary database
+# unconditionally on exit. PGUSER must be a superuser (worksphere_bootstrap).
 # =============================================================================
 set -euo pipefail
 umask 077
@@ -29,24 +29,8 @@ if [ -z "${BACKUP_FILE}" ] || [ ! -f "${BACKUP_FILE}" ]; then
   exit 1
 fi
 
-CHECKSUM_FILE="${BACKUP_FILE}.sha256"
-if [ ! -f "${CHECKSUM_FILE}" ]; then
-  echo "ERROR: Missing SHA-256 checksum file: ${CHECKSUM_FILE}" >&2
-  exit 1
-fi
-
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 export PGHOST PGPORT PGUSER PGPASSWORD
-
-echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Verifying SHA-256 checksum for ${BACKUP_FILE}..."
-BACKUP_PARENT_DIR="$(dirname "${BACKUP_FILE}")"
-if command -v sha256sum >/dev/null 2>&1; then
-  (cd "${BACKUP_PARENT_DIR}" && sha256sum -c "$(basename "${CHECKSUM_FILE}")")
-elif command -v shasum >/dev/null 2>&1; then
-  (cd "${BACKUP_PARENT_DIR}" && shasum -a 256 --check "$(basename "${CHECKSUM_FILE}")")
-else
-  echo "ERROR: Neither sha256sum nor shasum is available" >&2
-  exit 1
-fi
 
 TEMP_DB="worksphere_restore_verify_$(date -u +%Y%m%d%H%M%S)_$$"
 
@@ -59,16 +43,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Creating temporary verification database '${TEMP_DB}'..."
-createdb "${TEMP_DB}"
-
-echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Restoring archive into '${TEMP_DB}'..."
-pg_restore \
-  --dbname="${TEMP_DB}" \
-  --no-owner \
-  --no-privileges \
-  --exit-on-error \
-  "${BACKUP_FILE}"
+# Checks the checksums, restores, and compares every owner, grant and RLS policy with the source
+"${BASH:-bash}" "${SCRIPT_DIR}/restore-db.sh" "${BACKUP_FILE}" "${TEMP_DB}"
 
 echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Running schema, row-integrity, and FORCE RLS assertions..."
 TABLE_COUNT="$(psql --dbname="${TEMP_DB}" -tA -v ON_ERROR_STOP=1 -c "

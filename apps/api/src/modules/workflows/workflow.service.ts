@@ -93,6 +93,7 @@ export class WorkflowService {
           actionType: input.actionType,
           actionConfig: normalizedActionConfig,
           isActive: input.isActive,
+          authorizedById: tenant.userId,
         });
 
         await this.repo.writeAuditLog(client, {
@@ -184,12 +185,18 @@ export class WorkflowService {
           validatedActionConfig = parsed;
         }
 
-        const updated = await this.repo.updateRule(client, tenant.organizationId, workflowId, {
-          ...(input.name !== undefined ? { name: input.name } : {}),
-          ...(input.conditions !== undefined ? { conditions: input.conditions } : {}),
-          ...(validatedActionConfig !== undefined ? { actionConfig: validatedActionConfig } : {}),
-          ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
-        });
+        const updated = await this.repo.updateRule(
+          client,
+          tenant.organizationId,
+          workflowId,
+          tenant.userId,
+          {
+            ...(input.name !== undefined ? { name: input.name } : {}),
+            ...(input.conditions !== undefined ? { conditions: input.conditions } : {}),
+            ...(validatedActionConfig !== undefined ? { actionConfig: validatedActionConfig } : {}),
+            ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+          },
+        );
         if (!updated) {
           throw new NotFoundError('Workflow rule not found', 'WORKFLOW_NOT_FOUND');
         }

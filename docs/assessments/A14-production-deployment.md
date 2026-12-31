@@ -30,39 +30,59 @@ Caddy enforces automatic HTTPS TLS (Let's Encrypt in production, internal CA on 
 
 ## 2. Zero-Downtime Release & Migration Sequence
 
-1. **Pre-Release Snapshot:** Run `./infra/deploy/backup-db.sh` with `PG*` variables sourced from `.env.production` (automated in `.github/workflows/release.yml` before production rollout).
-2. **Pull Pinned Immutable Images:** Pull `ghcr.io/<owner>/worksphere/{api,worker,analytics,web}:<tag>`.
-3. **Apply Backward-Compatible Migrations:** Run `npx prisma migrate deploy` as `worksphere_admin` (`DATABASE_MIGRATION_URL`), followed by `02-apply-definer-ownership.sql` when any `private.*` function is added or modified.
-4. **Roll Out Application Containers:** `docker compose --env-file .env.production -f infra/docker/docker-compose.yml up -d --remove-orphans`.
-5. **Post-Deploy Health Gate:** Verify HTTP `200` on `/health`, `/ready`, `/analytics/health`, and `/`.
-6. **Automatic or Manual Rollback:** On gate failure, `.github/workflows/release.yml` executes the `rollback` job targeting `PROD_LAST_KNOWN_GOOD_TAG` (or explicit `rollback_tag`).
+`.github/workflows/release.yml` runs these steps with `infra/deploy/deploy-release.sh`. Steps 1–6 leave the running version untouched when they fail.
+
+1. **Check CI:** `verify-ci.mjs` stops the release unless the newest `ci.yml` push run for this exact commit succeeded.
+2. **Pull Images:** `ghcr.io/<owner>/worksphere/{api,worker,analytics,web,migrate}:sha-<commit>`. The `migrate` image carries the migrations, SQL and scripts of that commit. Nothing is read from an older copy on the server.
+3. **Check the Server and Database:** the Compose file and Caddyfile on the server must equal the released ones, and `check-migrations.mjs before` refuses a database with unfinished, edited or newer migrations.
+4. **Back Up (production):** `backup-db.sh` as `worksphere_bootstrap`.
+5. **Migrate:** `prisma migrate deploy` as `worksphere_admin`, then `02-apply-definer-ownership.sql` as `worksphere_bootstrap`. Migrations must stay compatible with the running version.
+6. **Check Again:** `check-migrations.mjs after` and `assert-security.sql`.
+7. **Roll Out:** `docker compose up -d --remove-orphans`, then HTTP `200` on `/health`, `/ready`, `/analytics/health` and `/`.
+8. **Roll Back:** automatic only if step 7 had started, to `PROD_LAST_KNOWN_GOOD_TAG`; or by hand with `rollback_tag`. It changes images only, never the database.
+
+### Required GitHub Settings
+
+| Setting                                                        | Where                    | Note                                                                                                     |
+| -------------------------------------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `STAGING_` / `PROD_` + `DEPLOY_HOST`, `DEPLOY_USER`, `SSH_KEY` | Environment secrets      | A missing one now fails the release                                                                      |
+| `STAGING_SSH_KNOWN_HOSTS`, `PROD_SSH_KNOWN_HOSTS`              | Environment secrets      | The server's `known_hosts` line. Compare it with the key shown on the server itself before saving it     |
+| `STAGING_BASE_URL`, `PROD_BASE_URL`                            | Variables                | Needed for the health check                                                                              |
+| `RELEASE_DRY_RUN=true`                                         | Repository variable      | Only to run the workflow without a server. Without it, missing servers count as a failure, not a success |
+| Required reviewers                                             | `production` environment | The workflow cannot check this itself                                                                    |
 
 ## 3. Automated Backup & Restore Verification
 
 ### Backup Script (`infra/deploy/backup-db.sh`)
 
-- Produces compressed PostgreSQL custom-format archives (`pg_dump --format=custom --compress=9 --no-owner --no-privileges`) with `umask 077`.
-- Reads `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, and `PGPASSWORD` strictly from the environment — zero credentials in CLI arguments or logs.
-- Writes a companion `.sha256` manifest (`sha256sum` / `shasum -a 256`) and verifies non-zero archive size.
-- Prunes archives older than `BACKUP_RETENTION_DAYS` (default `14` days).
+- Needs a role that can read every row: `worksphere_bootstrap`, or another with `BYPASSRLS`. `worksphere_admin` cannot, because row-level security is forced on it.
+- Creates `<name>.dump`, `<name>.dump.security` (every owner, grant and policy) and `<name>.dump.sha256`. Keep the three together.
+- The `.dump` name appears only after the archive was read back in full. On any problem the exit code is not zero, the output has a `BACKUP FAILED` line, and no archive appears.
+- Reads `PG*` variables from the environment only. Prunes archives older than `BACKUP_RETENTION_DAYS` (default `14`), and only after a good backup.
 
 ```bash
-# Example scheduled cron invocation (daily at 02:00 UTC)
-PGHOST=postgres PGPORT=5432 PGDATABASE=worksphere PGUSER=worksphere_admin \
+# Example scheduled cron invocation (daily at 02:00 UTC). Alert on a non-zero exit code.
+PGHOST=postgres PGPORT=5432 PGDATABASE=worksphere PGUSER=worksphere_bootstrap \
   BACKUP_DIR=/var/backups/worksphere BACKUP_RETENTION_DAYS=14 \
   /opt/worksphere/infra/deploy/backup-db.sh
 ```
 
+### Restore (`infra/deploy/restore-db.sh`)
+
+```bash
+PGHOST=postgres PGUSER=worksphere_bootstrap \
+  ./infra/deploy/restore-db.sh /var/backups/worksphere/<name>.dump worksphere_restored
+```
+
+1. On a new server, let `01-init-roles.sh` create the roles first. Do **not** restore into the database it prepared: its default grants would let the application delete audit logs.
+2. The script creates a new database, never overwrites one, and compares every owner, grant and policy with the source. If one differs, it removes the new database and fails.
+3. Check the data, then set `POSTGRES_DB` and `DATABASE_MIGRATION_URL` to the new name and restart the API, worker and analytics. Keep the old database until you are sure.
+
+Use the same PostgreSQL major version as the source. Archives made before the `.security` file existed hold no permissions and are refused.
+
 ### Automated Restore Verification (`infra/deploy/restore-verify-db.sh`)
 
-Backups are not trusted until restored and verified. `restore-verify-db.sh`:
-
-1. Validates the archive's SHA-256 checksum against `<archive>.sha256` before touching PostgreSQL.
-2. Creates an isolated temporary database (`worksphere_restore_verify_<timestamp>_<pid>`) with a `trap cleanup EXIT` handler that terminates connections and drops the temporary DB unconditionally.
-3. Restores the dump via `pg_restore --no-owner --no-privileges --exit-on-error`.
-4. Asserts **at least 23 public application tables** exist (`information_schema.tables`).
-5. Asserts **at least 22 tables have `ENABLE` + `FORCE ROW LEVEL SECURITY`** (`pg_class.relrowsecurity AND pg_class.relforcerowsecurity`).
-6. Outputs a live row-count integrity summary across `users`, `organizations`, `memberships`, `projects`, `tasks`, `outbox_events`, and `audit_logs`, then drops the temporary database.
+Runs `restore-db.sh` into a temporary database, asserts at least 23 tables and 22 with forced row-level security, prints row counts, and always drops the temporary database.
 
 ## 4. Production Readiness Checklist
 

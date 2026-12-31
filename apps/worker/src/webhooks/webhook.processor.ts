@@ -12,7 +12,10 @@ import {
 } from '../queues/bullmq.js';
 import { SsrfBlockedError, type SsrfValidationOptions } from './ssrfGuard.js';
 import { sendSignedWebhookRequest } from './webhook.http.js';
-import { WorkerWebhookRepository } from './webhook.repository.js';
+import {
+  WorkerWebhookRepository,
+  type WebhookDeliveryWithEndpointRow,
+} from './webhook.repository.js';
 import {
   decryptWebhookSecret,
   parseWebhookEncryptionKeyring,
@@ -58,6 +61,16 @@ export function resolveWorkerWebhookKeyring(env: WorkerEnv): WebhookEncryptionKe
     .update('worksphere-local-dev-webhook-keyring-v1')
     .digest('hex');
   return parseWebhookEncryptionKeyring(`1:${fallbackKey}`, 1, { allowPlaceholders: true });
+}
+
+/** Why this delivery must not be sent, or null when it may be. */
+function blockedReason(record: WebhookDeliveryWithEndpointRow): string | null {
+  if (!record.endpoint_is_active || record.endpoint_deleted_at !== null) {
+    return 'Webhook endpoint is inactive or deleted';
+  }
+  return record.endpoint_is_authorized
+    ? null
+    : 'The person who set this webhook address can no longer manage webhooks';
 }
 
 export class WebhookProcessor {
@@ -129,9 +142,11 @@ export class WebhookProcessor {
     deliveryId: string,
     attemptContext: { attemptsMade: number; maxAttempts: number },
   ): Promise<WebhookDeliveryOutcome> {
-    const record = await this.db.withTenantTx(organizationId, (client) =>
-      this.repo.findDeliveryWithEndpoint(client, organizationId, deliveryId),
-    );
+    const loadRecord = () =>
+      this.db.withTenantTx(organizationId, (client) =>
+        this.repo.findDeliveryWithEndpoint(client, organizationId, deliveryId),
+      );
+    const record = await loadRecord();
 
     if (!record) {
       return { status: 'SKIPPED_NOT_FOUND', deliveryId };
@@ -171,11 +186,14 @@ export class WebhookProcessor {
       });
     };
 
-    if (!record.endpoint_is_active || record.endpoint_deleted_at !== null) {
-      const msg = 'Webhook endpoint is inactive or deleted';
-      await deadLetter(null, msg);
-      throw new UnrecoverableError(msg);
-    }
+    const stopIfBlocked = async (current: WebhookDeliveryWithEndpointRow): Promise<void> => {
+      const reason = blockedReason(current);
+      if (reason) {
+        await deadLetter(null, reason);
+        throw new UnrecoverableError(reason);
+      }
+    };
+    await stopIfBlocked(record);
 
     let signingSecret: string;
     try {
@@ -208,6 +226,13 @@ export class WebhookProcessor {
         },
         timeoutMs: this.options.timeoutMs,
         ssrfOptions: this.options.ssrfOptions,
+        beforeSend: async () => {
+          const current = await loadRecord();
+          if (!current || current.endpoint_url !== record.endpoint_url) {
+            throw new Error('Webhook address changed while the delivery was being prepared');
+          }
+          await stopIfBlocked(current);
+        },
       });
 
       if (response.statusCode >= 200 && response.statusCode < 300) {

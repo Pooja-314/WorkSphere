@@ -12,7 +12,8 @@ export default {
       'ts-jest',
       {
         useESM: true,
-        tsconfig: '../../tsconfig.base.json',
+        // The API and worker tests run as ES modules, including the shared files in /tests
+        tsconfig: '../../tsconfig.jest.json',
       },
     ],
   },

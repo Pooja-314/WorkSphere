@@ -1,6 +1,5 @@
-import path from 'node:path';
+import '../../../../tests/support/integration.js';
 import crypto from 'node:crypto';
-import dotenv from 'dotenv';
 import { parseWorkerEnv } from '../../src/config/env.js';
 import { createWorkerLogger } from '../../src/lib/logger.js';
 import { WorkerDbClient } from '../../src/db/workerDb.js';
@@ -13,8 +12,6 @@ import {
   type WorkerQueues,
 } from '../../src/queues/bullmq.js';
 import { OutboxRelay, SimulatedCrashError } from '../../src/outbox/outbox.relay.js';
-
-dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
 
 const ORGS = {
   alpha: '20000000-0000-4000-8000-000000000001',
@@ -83,19 +80,6 @@ describe('Phase 4A — Live PostgreSQL & Redis Outbox Relay Integration Suite', 
   }
 
   beforeAll(async () => {
-    const dbUrl = new URL(env.DATABASE_URL);
-    if (
-      (dbUrl.hostname !== '127.0.0.1' && dbUrl.hostname !== 'localhost') ||
-      (dbUrl.port || '5432') !== '5432' ||
-      dbUrl.pathname !== '/worksphere'
-    ) {
-      throw new Error('REFUSED: Phase 4A tests only target local 127.0.0.1:5432/worksphere');
-    }
-    const redisUrl = new URL(env.REDIS_URL);
-    if (redisUrl.hostname !== '127.0.0.1' && redisUrl.hostname !== 'localhost') {
-      throw new Error('REFUSED: Phase 4A tests only target local Redis');
-    }
-
     db = new WorkerDbClient(env.DATABASE_URL);
     queues = createWorkerQueues(env.REDIS_URL, queuePrefix);
 

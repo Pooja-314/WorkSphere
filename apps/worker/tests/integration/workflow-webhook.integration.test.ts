@@ -1,14 +1,11 @@
+import '../../../../tests/support/integration.js';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import path from 'node:path';
-import dotenv from 'dotenv';
 import { parseWorkerEnv } from '../../src/config/env.js';
 import { WorkerDbClient } from '../../src/db/workerDb.js';
 import { MemoryWorkerMailer } from '../../src/workflows/workflow.mailer.js';
 import { WorkflowProcessor } from '../../src/workflows/workflow.processor.js';
-
-dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
 
 const ORG_ID = '20000000-0000-4000-8000-000000000001';
 const PROJECT_ID = '40000000-0000-4000-8000-000000000001';
@@ -56,9 +53,9 @@ describe('Workflow webhook action sends a real request', () => {
     await db.withTenantTx(ORG_ID, (client) =>
       client.query(
         `INSERT INTO public.workflow_rules
-           (id, organization_id, name, trigger_type, conditions, action_type, action_config, is_active, updated_at)
-         VALUES ($1, $2, 'Webhook rule', 'TASK_CREATED', '{"match":"ALL","rules":[]}', 'DISPATCH_WEBHOOK', $3, true, now())`,
-        [ruleId, ORG_ID, JSON.stringify({ targetUrl, eventName: 'workflow.triggered' })],
+           (id, organization_id, name, trigger_type, conditions, action_type, action_config, authorized_by_id, is_active, updated_at)
+         VALUES ($1, $2, 'Webhook rule', 'TASK_CREATED', '{"match":"ALL","rules":[]}', 'DISPATCH_WEBHOOK', $3, $4, true, now())`,
+        [ruleId, ORG_ID, JSON.stringify({ targetUrl, eventName: 'workflow.triggered' }), ACTOR_ID],
       ),
     );
     const processor = new WorkflowProcessor(

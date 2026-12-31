@@ -49,6 +49,9 @@ const dispatchWebhookActionSchema = z.object({
 /** RFC 2606 documentation hosts. The old rule form saved one of these for every webhook rule. */
 const PLACEHOLDER_HOST = /(^|\.)example\.(com|net|org)$/i;
 
+const WEBHOOK_NOT_AUTHORIZED =
+  'This rule is off, was changed, or the person who set its address can no longer manage webhooks';
+
 export interface WorkflowWebhookOptions {
   timeoutMs: number;
   ssrfOptions?: SsrfValidationOptions;
@@ -204,8 +207,13 @@ export class WorkflowProcessor {
 
     // Sent after the transaction commits so a slow receiver never holds a database lock
     let pendingWebhook: { targetUrl: string; eventName: string; body: string } | null = null;
-    let pendingEmail: { to: string; subject: string; text: string; deliveryId: string } | null =
-      null;
+    let pendingEmail: {
+      userId: string;
+      to: string;
+      subject: string;
+      text: string;
+      deliveryId: string;
+    } | null = null;
     let executionId: string | null = null;
 
     const txResult = await this.db.withTenantTx(envelope.organizationId, async (client) => {
@@ -301,6 +309,7 @@ export class WorkflowProcessor {
             );
             if (emailDeliveryId) {
               pendingEmail = {
+                userId: member.id,
                 to: member.email,
                 subject: cfg.title,
                 text: cfg.body,
@@ -312,6 +321,15 @@ export class WorkflowProcessor {
           const cfg = dispatchWebhookActionSchema.parse(rule.action_config);
           if (PLACEHOLDER_HOST.test(new URL(cfg.targetUrl).hostname)) {
             throw new Error('Set a webhook address for this rule. It still has a placeholder.');
+          }
+          const allowed = await this.workflowRepo.mayDispatchWebhook(
+            client,
+            envelope.organizationId,
+            rule.id,
+            cfg.targetUrl,
+          );
+          if (!allowed) {
+            throw new Error(WEBHOOK_NOT_AUTHORIZED);
           }
           const task = await this.workflowRepo.findTaskFullContext(
             client,
@@ -375,7 +393,7 @@ export class WorkflowProcessor {
     });
 
     if (txResult === 'EXECUTED' && pendingWebhook && executionId) {
-      return this.sendRuleWebhook(envelope.organizationId, executionId, pendingWebhook);
+      return this.sendRuleWebhook(envelope.organizationId, rule.id, executionId, pendingWebhook);
     }
 
     if (txResult !== 'EXECUTED' || !pendingEmail || !executionId) {
@@ -384,12 +402,23 @@ export class WorkflowProcessor {
 
     // Deliver email via local Mailpit outside the DB lock, then finalize delivery & execution
     const emailToSend = pendingEmail as {
+      userId: string;
       to: string;
       subject: string;
       text: string;
       deliveryId: string;
     };
     try {
+      const stillMember = await this.db.withTenantTx(envelope.organizationId, (client) =>
+        this.workflowRepo.findActiveMemberWithEmail(
+          client,
+          envelope.organizationId,
+          emailToSend.userId,
+        ),
+      );
+      if (!stillMember) {
+        throw new Error('Workflow notification recipient is not an active organization member');
+      }
       await this.mailer.send({
         to: emailToSend.to,
         subject: emailToSend.subject,
@@ -427,6 +456,7 @@ export class WorkflowProcessor {
   /** One attempt, with the same DNS pinning and private-address checks as endpoint deliveries. */
   private async sendRuleWebhook(
     organizationId: string,
+    ruleId: string,
     executionId: string,
     webhook: { targetUrl: string; eventName: string; body: string },
   ): Promise<'EXECUTED' | 'FAILED'> {
@@ -437,6 +467,14 @@ export class WorkflowProcessor {
         body: webhook.body,
         headers: { 'X-WorkSphere-Event': webhook.eventName, 'X-WorkSphere-Delivery': executionId },
         ...this.webhookOptions,
+        beforeSend: async () => {
+          const allowed = await this.db.withTenantTx(organizationId, (client) =>
+            this.workflowRepo.mayDispatchWebhook(client, organizationId, ruleId, webhook.targetUrl),
+          );
+          if (!allowed) {
+            throw new Error(WEBHOOK_NOT_AUTHORIZED);
+          }
+        },
       });
       if (response.statusCode < 200 || response.statusCode >= 300) {
         failure = `Webhook receiver returned HTTP ${response.statusCode}`;

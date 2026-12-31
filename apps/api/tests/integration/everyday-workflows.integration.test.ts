@@ -1,8 +1,7 @@
+import '../../../../tests/support/integration.js';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import path from 'node:path';
-import dotenv from 'dotenv';
 import request from 'supertest';
 import { parseEnv } from '../../src/config/env.js';
 import { createDbPools, type DbPools } from '../../src/db/dbPools.js';
@@ -12,8 +11,6 @@ import { MemoryMailer } from '../../src/lib/mailer.js';
 import { MemoryObjectStorage } from '../../src/lib/storage.js';
 import { hashInvitationToken } from '../../src/modules/invitations/invitation.service.js';
 import { signAccessToken } from '../../src/modules/auth/auth.crypto.js';
-
-dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
 
 const IDS = {
   orgs: {
@@ -71,16 +68,6 @@ describe('Everyday workflows — removing members, task search, analytics dates,
   }
 
   beforeAll(async () => {
-    for (const url of [env.DATABASE_URL, env.DATABASE_AUTH_URL, env.DATABASE_PLATFORM_AUDIT_URL]) {
-      const parsed = new URL(url);
-      if (
-        (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') ||
-        (parsed.port || '5432') !== '5432' ||
-        parsed.pathname !== '/worksphere'
-      ) {
-        throw new Error('REFUSED: Phase 3B tests only target local 127.0.0.1:5432/worksphere');
-      }
-    }
     await new Promise<void>((resolve) => analyticsStub.listen(0, '127.0.0.1', resolve));
     env.ANALYTICS_SERVICE_URL = `http://127.0.0.1:${(analyticsStub.address() as AddressInfo).port}`;
     dbPools = createDbPools(env);

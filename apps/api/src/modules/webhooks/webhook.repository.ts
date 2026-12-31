@@ -132,14 +132,16 @@ export class WebhookRepository {
       secretKeyVersion: number;
       secretPrefix: string;
       isActive: boolean;
+      authorizedById: string;
     },
   ): Promise<WebhookEndpointRow> {
     const res = await client.query<WebhookEndpointRow>(
       `INSERT INTO public.webhook_endpoints (
          id, organization_id, name, url, subscribed_events,
-         secret_ciphertext, secret_key_version, secret_prefix, is_active, updated_at
+         secret_ciphertext, secret_key_version, secret_prefix, is_active,
+         authorized_by_id, updated_at
        )
-       VALUES ($1, $2, $3, $4, $5::text[], $6, $7, $8, $9, now())
+       VALUES ($1, $2, $3, $4, $5::text[], $6, $7, $8, $9, $10, now())
        RETURNING ${ENDPOINT_COLUMNS}`,
       [
         params.id,
@@ -151,6 +153,7 @@ export class WebhookRepository {
         params.secretKeyVersion,
         params.secretPrefix,
         params.isActive,
+        params.authorizedById,
       ],
     );
     return res.rows[0]!;
@@ -198,10 +201,12 @@ export class WebhookRepository {
     return res.rows[0] ?? null;
   }
 
+  /** Whoever changes the address or turns the endpoint back on becomes responsible for it. */
   async updateEndpoint(
     client: PoolClient,
     organizationId: string,
     webhookId: string,
+    actorId: string,
     patch: {
       name?: string;
       url?: string;
@@ -228,6 +233,20 @@ export class WebhookRepository {
     if (patch.isActive !== undefined) {
       setClauses.push(`is_active = $${idx++}`);
       values.push(patch.isActive);
+    }
+    const takesOver: string[] = [];
+    if (patch.url !== undefined) {
+      values.push(patch.url);
+      takesOver.push(`url IS DISTINCT FROM $${idx++}`);
+    }
+    if (patch.isActive === true) {
+      takesOver.push('is_active = false');
+    }
+    if (takesOver.length > 0) {
+      setClauses.push(
+        `authorized_by_id = CASE WHEN ${takesOver.join(' OR ')} THEN $${idx++}::uuid ELSE authorized_by_id END`,
+      );
+      values.push(actorId);
     }
     setClauses.push('updated_at = now()');
 

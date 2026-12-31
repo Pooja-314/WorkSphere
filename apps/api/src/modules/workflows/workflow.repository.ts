@@ -98,14 +98,15 @@ export class WorkflowRepository {
       actionType: WorkflowActionType;
       actionConfig: Record<string, unknown>;
       isActive: boolean;
+      authorizedById: string;
     },
   ): Promise<WorkflowRuleRow> {
     const res = await client.query<WorkflowRuleRow>(
       `INSERT INTO public.workflow_rules (
          organization_id, name, trigger_type, conditions,
-         action_type, action_config, is_active, updated_at
+         action_type, action_config, is_active, authorized_by_id, updated_at
        )
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6::jsonb, $7, now())
+       VALUES ($1, $2, $3, $4::jsonb, $5, $6::jsonb, $7, $8, now())
        RETURNING ${RULE_COLUMNS}`,
       [
         input.organizationId,
@@ -115,6 +116,7 @@ export class WorkflowRepository {
         input.actionType,
         JSON.stringify(input.actionConfig),
         input.isActive,
+        input.authorizedById,
       ],
     );
     const row = res.rows[0];
@@ -175,10 +177,12 @@ export class WorkflowRepository {
     return res.rows[0] ?? null;
   }
 
+  /** Whoever changes the action or turns the rule back on becomes responsible for it. */
   public async updateRule(
     client: PoolClient,
     organizationId: string,
     workflowId: string,
+    actorId: string,
     patch: {
       name?: string;
       conditions?: Record<string, unknown>;
@@ -197,13 +201,24 @@ export class WorkflowRepository {
       params.push(JSON.stringify(patch.conditions));
       sets.push(`conditions = $${params.length}::jsonb`);
     }
+    const takesOver: string[] = [];
     if (patch.actionConfig !== undefined) {
       params.push(JSON.stringify(patch.actionConfig));
       sets.push(`action_config = $${params.length}::jsonb`);
+      takesOver.push(`action_config IS DISTINCT FROM $${params.length}::jsonb`);
     }
     if (patch.isActive !== undefined) {
       params.push(patch.isActive);
       sets.push(`is_active = $${params.length}`);
+      if (patch.isActive) {
+        takesOver.push('is_active = false');
+      }
+    }
+    if (takesOver.length > 0) {
+      params.push(actorId);
+      sets.push(
+        `authorized_by_id = CASE WHEN ${takesOver.join(' OR ')} THEN $${params.length}::uuid ELSE authorized_by_id END`,
+      );
     }
     sets.push('updated_at = now()');
 

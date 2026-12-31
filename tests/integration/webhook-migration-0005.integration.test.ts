@@ -1,29 +1,9 @@
-import 'dotenv/config';
+import { testDatabase } from '../support/integration.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Pool, type PoolClient } from 'pg';
 import { SEED_IDS } from '../../prisma/seed-constants.js';
-
-function validateLocalDbUrl(envKey: string, expectedUser: string): string {
-  const raw = process.env[envKey];
-  if (!raw) {
-    throw new Error(`REFUSED: ${envKey} must be set in local .env.`);
-  }
-  const parsed = new URL(raw);
-  const actualUser = decodeURIComponent(parsed.username);
-  if (
-    (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') ||
-    parsed.port !== '5432' ||
-    parsed.pathname !== '/worksphere' ||
-    actualUser !== expectedUser
-  ) {
-    throw new Error(
-      `REFUSED: ${envKey} must target ${expectedUser}@127.0.0.1:5432/worksphere, got ${actualUser}@${parsed.hostname}:${parsed.port}${parsed.pathname}`,
-    );
-  }
-  return raw;
-}
 
 const ROOT_DIR = process.cwd();
 const MIGRATION_0005_PATH = path.join(
@@ -117,19 +97,13 @@ describe('Migration 0005 — Webhook Delivery Invariants, FK Cascade & Security 
     let bootstrapPool: Pool;
 
     beforeAll(() => {
-      const appUrl = validateLocalDbUrl('DATABASE_URL', 'worksphere_app');
-      const bootstrapUser = process.env.POSTGRES_BOOTSTRAP_USER || 'worksphere_bootstrap';
-      const bootstrapPassword = process.env.POSTGRES_BOOTSTRAP_PASSWORD;
-      if (!bootstrapPassword) {
-        throw new Error('REFUSED: POSTGRES_BOOTSTRAP_PASSWORD must be set in local .env.');
-      }
+      const appUrl = process.env.DATABASE_URL;
       appPool = new Pool({ connectionString: appUrl, max: 4 });
       bootstrapPool = new Pool({
-        host: '127.0.0.1',
-        port: 5432,
-        database: process.env.POSTGRES_DB || 'worksphere',
-        user: bootstrapUser,
-        password: bootstrapPassword,
+        host: testDatabase.host,
+        port: testDatabase.port,
+        database: testDatabase.name,
+        ...testDatabase.bootstrap,
         max: 2,
       });
     });

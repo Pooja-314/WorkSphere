@@ -1,8 +1,7 @@
+import '../../../../tests/support/integration.js';
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import path from 'node:path';
-import dotenv from 'dotenv';
 import request from 'supertest';
 import { parseEnv } from '../../src/config/env.js';
 import { createDbPools, type DbPools } from '../../src/db/dbPools.js';
@@ -23,8 +22,6 @@ import {
   BILLING_SIGNATURE_HEADER,
   signBillingWebhookPayload,
 } from '../../src/modules/billing/billing.service.js';
-
-dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
 
 const IDS = {
   orgs: {
@@ -60,17 +57,6 @@ describe('Workstream B — A07 Realtime SSE, A08 Sandbox Billing & A13 OpenAPI D
   }
 
   beforeAll(async () => {
-    for (const url of [env.DATABASE_URL, env.DATABASE_AUTH_URL, env.DATABASE_PLATFORM_AUDIT_URL]) {
-      const parsed = new URL(url);
-      if (
-        (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') ||
-        (parsed.port || '5432') !== '5432' ||
-        parsed.pathname !== '/worksphere'
-      ) {
-        throw new Error('REFUSED: Integration tests only target local 127.0.0.1:5432/worksphere');
-      }
-    }
-
     process.env.WEBHOOK_SIGNING_SECRET = TEST_BILLING_SECRET;
     dbPools = createDbPools(env);
     app = createApp({

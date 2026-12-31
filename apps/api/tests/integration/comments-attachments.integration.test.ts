@@ -1,6 +1,5 @@
-import path from 'node:path';
+import '../../../../tests/support/integration.js';
 import crypto from 'node:crypto';
-import dotenv from 'dotenv';
 import request from 'supertest';
 import { parseEnv } from '../../src/config/env.js';
 import { createDbPools, type DbPools } from '../../src/db/dbPools.js';
@@ -14,8 +13,6 @@ import { createApp } from '../../src/app.js';
 import { signAccessToken } from '../../src/modules/auth/auth.crypto.js';
 import { AttachmentService } from '../../src/modules/attachments/attachment.service.js';
 import { AttachmentRepository } from '../../src/modules/attachments/attachment.repository.js';
-
-dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
 
 const IDS = {
   orgs: {
@@ -56,21 +53,6 @@ describe('Phase 3C — Live PostgreSQL & Local MinIO Comments & Attachments Suit
   }
 
   beforeAll(async () => {
-    for (const url of [env.DATABASE_URL, env.DATABASE_AUTH_URL, env.DATABASE_PLATFORM_AUDIT_URL]) {
-      const parsed = new URL(url);
-      if (
-        (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') ||
-        (parsed.port || '5432') !== '5432' ||
-        parsed.pathname !== '/worksphere'
-      ) {
-        throw new Error('REFUSED: Phase 3C tests only target local 127.0.0.1:5432/worksphere');
-      }
-    }
-    const storageUrl = new URL(env.STORAGE_ENDPOINT);
-    if (storageUrl.hostname !== '127.0.0.1' && storageUrl.hostname !== 'localhost') {
-      throw new Error('REFUSED: Phase 3C tests only target local MinIO');
-    }
-
     dbPools = createDbPools(env);
     minioStorage = createObjectStorage(env);
     await minioStorage.ensureBucketExists();

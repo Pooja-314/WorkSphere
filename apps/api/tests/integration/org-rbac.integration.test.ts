@@ -1,5 +1,4 @@
-import path from 'node:path';
-import dotenv from 'dotenv';
+import '../../../../tests/support/integration.js';
 import request from 'supertest';
 import { parseEnv } from '../../src/config/env.js';
 import { createDbPools, type DbPools } from '../../src/db/dbPools.js';
@@ -8,8 +7,6 @@ import { createApp } from '../../src/app.js';
 import { createAuthenticateMiddleware } from '../../src/middleware/authenticate.js';
 import { createRequirePlatformAdminMiddleware } from '../../src/middleware/requirePlatformAdmin.js';
 import { signAccessToken } from '../../src/modules/auth/auth.crypto.js';
-
-dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
 
 const IDS = {
   orgs: {
@@ -44,19 +41,6 @@ describe('Phase 2C — Live PostgreSQL RBAC, Tenant Isolation, Organizations & M
   }
 
   beforeAll(() => {
-    for (const url of [env.DATABASE_URL, env.DATABASE_AUTH_URL, env.DATABASE_PLATFORM_AUDIT_URL]) {
-      const parsed = new URL(url);
-      if (
-        (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') ||
-        (parsed.port || '5432') !== '5432' ||
-        parsed.pathname !== '/worksphere'
-      ) {
-        throw new Error(
-          'REFUSED: org-rbac integration tests only target local 127.0.0.1:5432/worksphere',
-        );
-      }
-    }
-
     dbPools = createDbPools(env);
     const authenticate = createAuthenticateMiddleware(env.JWT_ACCESS_SECRET);
     const requirePlatformAdmin = createRequirePlatformAdminMiddleware(dbPools);

@@ -5,6 +5,17 @@ import { ResendMailer, SmtpMailer } from '../../src/lib/mailer.js';
 
 const message = { to: 'new@worksphere.local', subject: 'Invitation', text: 'Hello.\nJoin here.' };
 
+/** Every variable the API cannot start without. Fake values, so no test depends on a local .env. */
+const requiredEnv = {
+  CORS_ORIGINS: 'http://localhost:3000',
+  DATABASE_URL: 'postgresql://worksphere_app:test@127.0.0.1:5432/worksphere_test',
+  DATABASE_AUTH_URL: 'postgresql://worksphere_authenticator:test@127.0.0.1:5432/worksphere_test',
+  DATABASE_PLATFORM_AUDIT_URL:
+    'postgresql://worksphere_platform_auditor:test@127.0.0.1:5432/worksphere_test',
+  JWT_ACCESS_SECRET: 'unit-test-only-jwt-access-secret-not-for-production',
+  COOKIE_SECRET: 'unit-test-only-cookie-secret-not-for-production',
+};
+
 /** Plain SMTP server without STARTTLS that records what the client sends. */
 async function startSmtp() {
   const lines: string[] = [];
@@ -86,8 +97,9 @@ describe('Mail delivery', () => {
   });
 
   it('refuses to start with Resend selected and no key', () => {
-    expect(() =>
-      parseEnv({ ...process.env, NODE_ENV: 'test', EMAIL_PROVIDER: 'resend', RESEND_API_KEY: '' }),
-    ).toThrow('RESEND_API_KEY is required');
+    const env = { ...requiredEnv, NODE_ENV: 'test', EMAIL_PROVIDER: 'resend', RESEND_API_KEY: '' };
+    expect(() => parseEnv(env)).toThrow('RESEND_API_KEY is required');
+    // With a key the same environment is valid, so the missing key was the only problem
+    expect(() => parseEnv({ ...env, RESEND_API_KEY: 'test-key' })).not.toThrow();
   });
 });

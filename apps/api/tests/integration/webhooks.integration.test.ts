@@ -1,6 +1,5 @@
-import path from 'node:path';
+import '../../../../tests/support/integration.js';
 import crypto from 'node:crypto';
-import dotenv from 'dotenv';
 import request from 'supertest';
 import { parseEnv } from '../../src/config/env.js';
 import { createDbPools, type DbPools } from '../../src/db/dbPools.js';
@@ -12,8 +11,6 @@ import {
   parseWebhookEncryptionKeyring,
 } from '../../src/lib/webhookCrypto.js';
 import { resolveApiWebhookKeyring } from '../../src/modules/webhooks/webhook.service.js';
-
-dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
 
 const IDS = {
   orgs: {

@@ -1,5 +1,4 @@
-import path from 'node:path';
-import dotenv from 'dotenv';
+import '../../../../tests/support/integration.js';
 import express from 'express';
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
@@ -12,9 +11,6 @@ import { requestIdMiddleware } from '../../src/middleware/requestId.js';
 import { createRequireTrustedOriginMiddleware } from '../../src/middleware/requireTrustedOrigin.js';
 import { hashRefreshToken } from '../../src/modules/auth/auth.crypto.js';
 import { REFRESH_COOKIE_NAME } from '../../src/modules/auth/auth.controller.js';
-
-// Load root monorepo .env for local PostgreSQL verification
-dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
 
 const ALPHA_OWNER_ID = '10000000-0000-4000-8000-000000000011';
 const ALPHA_OWNER_EMAIL = 'owner.alpha@worksphere.local';
@@ -70,22 +66,9 @@ describe('Phase 2B — Live PostgreSQL Authentication Integration Suite', () => 
 
   beforeAll(() => {
     if (!seedPassword || seedPassword.length < 12) {
-      throw new Error('SEED_DEFAULT_PASSWORD is required in local .env for auth integration tests');
+      throw new Error('SEED_DEFAULT_PASSWORD is required in .env.test for auth integration tests');
     }
     // Validate local target before creating pools
-    for (const url of [env.DATABASE_URL, env.DATABASE_AUTH_URL, env.DATABASE_PLATFORM_AUDIT_URL]) {
-      const parsed = new URL(url);
-      if (
-        (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') ||
-        (parsed.port || '5432') !== '5432' ||
-        parsed.pathname !== '/worksphere'
-      ) {
-        throw new Error(
-          `REFUSED: auth integration tests only target local 127.0.0.1:5432/worksphere`,
-        );
-      }
-    }
-
     dbPools = createDbPools(env);
     app = createApp({ env, dbPools, logger });
   });

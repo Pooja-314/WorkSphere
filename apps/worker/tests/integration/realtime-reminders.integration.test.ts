@@ -1,6 +1,5 @@
+import '../../../../tests/support/integration.js';
 import crypto from 'node:crypto';
-import path from 'node:path';
-import dotenv from 'dotenv';
 import { Redis } from 'ioredis';
 import { parseWorkerEnv } from '../../src/config/env.js';
 import { createWorkerLogger } from '../../src/lib/logger.js';
@@ -20,8 +19,6 @@ import {
   analyticsSnapshotRedisKey,
 } from '../../src/analytics/analytics.processor.js';
 import type { OutboxJobPayload } from '../../src/queues/bullmq.js';
-
-dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
 
 const IDS = {
   orgs: {
@@ -61,16 +58,6 @@ describe('P1-Batch-1 — Pre-Due Reminder Scanner & Redis Pub/Sub Domain Event F
   const createdDeliveryKeys: Array<{ orgId: string; key: string }> = [];
 
   beforeAll(async () => {
-    const dbUrl = new URL(env.DATABASE_URL);
-    if (
-      (dbUrl.hostname !== '127.0.0.1' && dbUrl.hostname !== 'localhost') ||
-      (dbUrl.port || '5432') !== '5432' ||
-      dbUrl.pathname !== '/worksphere'
-    ) {
-      throw new Error(
-        'REFUSED: Worker integration tests only target local 127.0.0.1:5432/worksphere',
-      );
-    }
     db = new WorkerDbClient(env.DATABASE_URL);
     await db.ping();
   });

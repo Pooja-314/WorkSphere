@@ -4,7 +4,7 @@ import type { OrganizationRole } from '@worksphere/shared-types';
 import type { DbPools } from '../../db/dbPools.js';
 import type { TenantContext } from '../../types/express.js';
 import { ConflictError, ForbiddenError, NotFoundError } from '../../lib/errors.js';
-import { assertOrgPermission } from '../../lib/rbac.js';
+import { assertOrgPermission, hasOrgPermission } from '../../lib/rbac.js';
 import {
   OrganizationRepository,
   toMembershipDto,
@@ -243,6 +243,14 @@ export class OrganizationService {
           throw new NotFoundError('Membership not found', 'MEMBERSHIP_NOT_FOUND');
         }
 
+        const disabledWebhooks = hasOrgPermission(newRole, 'webhook:write')
+          ? {}
+          : await this.repo.disableWebhooksAuthorizedBy(
+              client,
+              tenant.organizationId,
+              targetUserId,
+            );
+
         await this.repo.writeTenantAuditLog(client, {
           organizationId: tenant.organizationId,
           actorId: tenant.userId,
@@ -253,6 +261,7 @@ export class OrganizationService {
             targetUserId,
             previousRole: target.role,
             newRole,
+            ...disabledWebhooks,
           },
           correlationId: meta.requestId,
           ipAddress: meta.ipAddress,
@@ -303,6 +312,11 @@ export class OrganizationService {
         tenant.organizationId,
         targetUserId,
       );
+      const disabledWebhooks = await this.repo.disableWebhooksAuthorizedBy(
+        client,
+        tenant.organizationId,
+        targetUserId,
+      );
       const deleted = await this.repo.deleteMembership(client, tenant.organizationId, targetUserId);
       if (!deleted) {
         throw new NotFoundError('Membership not found', 'MEMBERSHIP_NOT_FOUND');
@@ -319,6 +333,7 @@ export class OrganizationService {
           removedRole: target.role,
           unassignedTasks,
           revokedInvitations,
+          ...disabledWebhooks,
         },
         correlationId: meta.requestId,
         ipAddress: meta.ipAddress,
@@ -352,6 +367,11 @@ export class OrganizationService {
         actorId: tenant.userId,
         requestId: meta.requestId,
       });
+      const disabledWebhooks = await this.repo.disableWebhooksAuthorizedBy(
+        client,
+        tenant.organizationId,
+        tenant.userId,
+      );
       const deleted = await this.repo.deleteMembership(
         client,
         tenant.organizationId,
@@ -370,6 +390,7 @@ export class OrganizationService {
         metadata: {
           role: target.role,
           unassignedTasks,
+          ...disabledWebhooks,
         },
         correlationId: meta.requestId,
         ipAddress: meta.ipAddress,

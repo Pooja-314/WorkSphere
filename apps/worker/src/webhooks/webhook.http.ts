@@ -8,6 +8,11 @@ export interface SignedWebhookHttpRequest {
   headers: Record<string, string>;
   timeoutMs: number;
   ssrfOptions?: SsrfValidationOptions;
+  /**
+   * Runs after the DNS lookup, which can take seconds, and just before anything is sent.
+   * Throwing cancels the request.
+   */
+  beforeSend: () => Promise<void>;
 }
 
 export interface SignedWebhookHttpResponse {
@@ -25,11 +30,13 @@ const MAX_RESPONSE_SNIPPET_BYTES = 512;
  * - Original Host header + TLS SNI servername preservation
  * - Strict redirect rejection (3xx never auto-followed)
  * - Strict per-attempt socket timeout
+ * - A last authorization check before the connection opens
  */
 export async function sendSignedWebhookRequest(
   req: SignedWebhookHttpRequest,
 ): Promise<SignedWebhookHttpResponse> {
   const target = await validateAndResolveWebhookUrl(req.url, req.ssrfOptions);
+  await req.beforeSend();
   const isHttps = target.url.protocol === 'https:';
   const transport = isHttps ? https : http;
   const bodyBuffer = Buffer.from(req.body, 'utf8');

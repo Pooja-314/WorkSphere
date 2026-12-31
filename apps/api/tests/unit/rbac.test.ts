@@ -1,3 +1,4 @@
+import { ORGANIZATION_ROLES, WEBHOOK_MANAGER_ROLES } from '@worksphere/shared-types';
 import {
   assertOrgPermission,
   hasOrgPermission,
@@ -59,5 +60,12 @@ describe('Phase 2C — Centralized RBAC Matrix & Org Schemas', () => {
       updateMemberRoleBodySchema.safeParse({ role: 'OWNER', isPlatformAdmin: true }).success,
     ).toBe(false);
     expect(updateMemberRoleBodySchema.safeParse({ role: 'PROJECT_MANAGER' }).success).toBe(true);
+  });
+
+  it('keeps the roles the worker checks on delivery in step with the API permissions', () => {
+    const allowed = (permission: 'webhook:write' | 'workflow:write') =>
+      ORGANIZATION_ROLES.filter((role) => hasOrgPermission(role, permission));
+    expect(allowed('webhook:write')).toEqual(WEBHOOK_MANAGER_ROLES);
+    expect(allowed('workflow:write')).toEqual(WEBHOOK_MANAGER_ROLES);
   });
 });

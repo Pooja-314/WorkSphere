@@ -14,12 +14,20 @@
  *   destructive resets or truncations.
  */
 
-import 'dotenv/config';
 import crypto from 'node:crypto';
 import argon2 from 'argon2';
 import { PrismaClient, OrganizationRole, PlanTier, TaskPriority, TaskStatus } from '@prisma/client';
+import dotenv from 'dotenv';
 import { Client } from 'pg';
+import { loadTestEnv } from '../tests/support/testEnv.js';
 import { SEED_EMAILS, SEED_IDS } from './seed-constants.js';
+
+// `--test-env` seeds the isolated integration-test database, using only a checked `.env.test`.
+// Without it, only the local development database is accepted, as before.
+const testEnv = process.argv.includes('--test-env') ? loadTestEnv() : null;
+if (!testEnv) dotenv.config();
+const TARGET_PORT = testEnv ? Number(testEnv.POSTGRES_PORT) : 5432;
+const TARGET_DATABASE = testEnv ? testEnv.POSTGRES_DB! : 'worksphere';
 
 interface BootstrapConnectionConfig {
   host: string;
@@ -33,11 +41,13 @@ function assertValidBootstrapConfig(config: BootstrapConnectionConfig): void {
   if (config.host !== '127.0.0.1' && config.host !== 'localhost') {
     throw new Error(`REFUSED: bootstrap host must be localhost or 127.0.0.1, got ${config.host}.`);
   }
-  if (!Number.isInteger(config.port) || config.port !== 5432) {
-    throw new Error(`REFUSED: bootstrap port must be 5432, got ${String(config.port)}.`);
+  if (!Number.isInteger(config.port) || config.port !== TARGET_PORT) {
+    throw new Error(`REFUSED: bootstrap port must be ${TARGET_PORT}, got ${String(config.port)}.`);
   }
-  if (config.database !== 'worksphere') {
-    throw new Error(`REFUSED: bootstrap database must be worksphere, got ${config.database}.`);
+  if (config.database !== TARGET_DATABASE) {
+    throw new Error(
+      `REFUSED: bootstrap database must be ${TARGET_DATABASE}, got ${config.database}.`,
+    );
   }
   if (config.user !== 'worksphere_bootstrap') {
     throw new Error(`REFUSED: bootstrap user must be worksphere_bootstrap, got ${config.user}.`);
@@ -62,12 +72,12 @@ function assertSafeLocalEnvironment(): {
   const dbPort = parsedDb.port || '5432';
   if (
     (parsedDb.hostname !== '127.0.0.1' && parsedDb.hostname !== 'localhost') ||
-    dbPort !== '5432' ||
-    parsedDb.pathname !== '/worksphere' ||
+    dbPort !== String(TARGET_PORT) ||
+    parsedDb.pathname !== `/${TARGET_DATABASE}` ||
     parsedDb.username !== 'worksphere_app'
   ) {
     throw new Error(
-      `REFUSED: seed.ts only targets worksphere_app@127.0.0.1:5432/worksphere, got ${parsedDb.username}@${parsedDb.hostname}:${dbPort}${parsedDb.pathname}`,
+      `REFUSED: seed.ts only targets worksphere_app@127.0.0.1:${TARGET_PORT}/${TARGET_DATABASE}, got ${parsedDb.username}@${parsedDb.hostname}:${dbPort}${parsedDb.pathname}`,
     );
   }
   const seedPassword = process.env.SEED_DEFAULT_PASSWORD;

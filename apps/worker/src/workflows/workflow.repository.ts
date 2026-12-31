@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { authorizerIsManagerSql } from '../webhooks/webhook.repository.js';
 
 export type WorkflowTriggerType = 'TASK_CREATED' | 'TASK_STATUS_CHANGED' | 'TASK_OVERDUE';
 export type WorkflowActionType = 'ASSIGN_USER' | 'SEND_NOTIFICATION' | 'DISPATCH_WEBHOOK';
@@ -42,6 +43,26 @@ export class WorkerWorkflowRepository {
       [organizationId, triggerType, limit],
     );
     return res.rows;
+  }
+
+  /** The rule must still be on, still point here, and belong to someone who may manage webhooks. */
+  public async mayDispatchWebhook(
+    client: PoolClient,
+    organizationId: string,
+    workflowRuleId: string,
+    targetUrl: string,
+  ): Promise<boolean> {
+    const res = await client.query(
+      `SELECT 1
+       FROM public.workflow_rules r
+       WHERE r.organization_id = $1
+         AND r.id = $2
+         AND r.is_active = true
+         AND r.action_config ->> 'targetUrl' = $3
+         AND ${authorizerIsManagerSql('r')}`,
+      [organizationId, workflowRuleId, targetUrl],
+    );
+    return res.rowCount === 1;
   }
 
   /**

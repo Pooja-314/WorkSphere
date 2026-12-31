@@ -420,14 +420,8 @@ class MinimalRedisPubSubBridge {
     }
     const socket = this.openSocket();
     this.pubSocket = socket;
-
-    socket.on('connect', () => {
-      if (this.closed || this.pubSocket !== socket) {
-        socket.destroy();
-        return;
-      }
-      this.sendAuthAndSelect(socket);
-    });
+    // Queued now, not on 'connect': the caller's PUBLISH is queued next and must come after AUTH
+    this.sendAuthAndSelect(socket);
 
     socket.on('data', () => {
       // Drain responses so kernel receive buffer never backs up

@@ -57,11 +57,11 @@ WorkSphere/
 ├── packages/
 │   ├── shared-types/        # Shared TypeScript DTOs & RBAC types
 │   └── python-processor/    # Streaming CSV/JSONL task-activity processor & tracemalloc benchmark
-├── prisma/                  # Normalized PostgreSQL schema, 5 SQL migrations, deterministic seed script
+├── prisma/                  # Normalized PostgreSQL schema, 8 SQL migrations, deterministic seed script
 ├── tests/integration/       # PostgreSQL 6-role RLS & schema security integration tests
 ├── infra/
 │   ├── docker/              # Full-stack docker-compose.yml, local infra compose, PG role init scripts
-│   └── deploy/              # Caddyfile, backup-db.sh, restore-verify-db.sh
+│   └── deploy/              # Caddyfile, backup, restore and release scripts
 ├── docs/
 │   ├── assessments/         # Assessment documentation (A01–A15)
 │   ├── architecture/        # Repository structure documentation
@@ -180,10 +180,11 @@ npm run lint
 npm run typecheck
 npm run prisma:validate
 
-# PostgreSQL 6-role RLS & schema security tests
-npm run test:db
+# Integration tests use isolated services and `.env.test`, never `.env`.
+# First time: see docs/testing/integration-tests.md
+npm run test:integration:db
 
-# Node API (unit + integration), Worker, and Web (Vitest/RTL) tests
+# Node API (unit + integration), Worker (both need the test services), and Web (Vitest/RTL) tests
 npm run test -w @worksphere/api
 npm run test -w @worksphere/worker
 npm run test -w @worksphere/web
@@ -227,16 +228,20 @@ npm run build
 
 - **Environment templates:**
   - Local: [.env.example](.env.example)
+  - Integration tests: [.env.test.example](.env.test.example)
   - Staging: [.env.staging.example](.env.staging.example)
   - Production: [.env.production.example](.env.production.example)
 - **Reverse proxy & TLS:** [infra/deploy/Caddyfile](infra/deploy/Caddyfile) (automatic HTTPS via Caddy, security headers, `/api/*`, `/health`, `/ready`, `/analytics/*`, `/*`)
 - **CI/CD & Release Workflows:** [.github/workflows/ci.yml](.github/workflows/ci.yml) and [.github/workflows/release.yml](.github/workflows/release.yml) (GHCR publishing, staging health gate, approval-gated production rollout with pre-release backup, and automated rollback)
 - **Database Backup & Restore Verification:**
   ```bash
-  # Create SHA-256 verified custom-format backup
+  # Verified backup including owners, grants and RLS policies (PGUSER=worksphere_bootstrap)
   ./infra/deploy/backup-db.sh
 
-  # Restore into an ephemeral database and assert >=23 tables & >=22 FORCE RLS tables
+  # Restore into a new database and compare every permission with the source
+  ./infra/deploy/restore-db.sh <path-to-backup.dump> <new-database-name>
+
+  # Do the same in an ephemeral database and assert >=23 tables & >=22 FORCE RLS tables
   ./infra/deploy/restore-verify-db.sh <path-to-backup.dump>
   ```
 

@@ -1,30 +1,10 @@
-import 'dotenv/config';
+import '../support/integration.js';
 import crypto from 'node:crypto';
 import { Pool, type PoolClient } from 'pg';
 import { SEED_EMAILS, SEED_IDS } from '../../prisma/seed-constants.js';
 
 function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value).digest('hex');
-}
-
-function validateLocalDbUrl(envKey: string, expectedUser: string): string {
-  const raw = process.env[envKey];
-  if (!raw) {
-    throw new Error(`REFUSED: ${envKey} must be set in local .env.`);
-  }
-  const parsed = new URL(raw);
-  const actualUser = decodeURIComponent(parsed.username);
-  if (
-    (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') ||
-    parsed.port !== '5432' ||
-    parsed.pathname !== '/worksphere' ||
-    actualUser !== expectedUser
-  ) {
-    throw new Error(
-      `REFUSED: ${envKey} must target ${expectedUser}@127.0.0.1:5432/worksphere, got ${actualUser}@${parsed.hostname}:${parsed.port}${parsed.pathname}`,
-    );
-  }
-  return raw;
 }
 
 describe('WorkSphere Live PostgreSQL Security & Data-Integrity Suite (Phase 1C)', () => {
@@ -34,13 +14,10 @@ describe('WorkSphere Live PostgreSQL Security & Data-Integrity Suite (Phase 1C)'
   let adminPool: Pool;
 
   beforeAll(() => {
-    const appUrl = validateLocalDbUrl('DATABASE_URL', 'worksphere_app');
-    const authUrl = validateLocalDbUrl('DATABASE_AUTH_URL', 'worksphere_authenticator');
-    const auditorUrl = validateLocalDbUrl(
-      'DATABASE_PLATFORM_AUDIT_URL',
-      'worksphere_platform_auditor',
-    );
-    const adminUrl = validateLocalDbUrl('DATABASE_MIGRATION_URL', 'worksphere_admin');
+    const appUrl = process.env.DATABASE_URL;
+    const authUrl = process.env.DATABASE_AUTH_URL;
+    const auditorUrl = process.env.DATABASE_PLATFORM_AUDIT_URL;
+    const adminUrl = process.env.DATABASE_MIGRATION_URL;
 
     appPool = new Pool({ connectionString: appUrl, max: 6 });
     authPool = new Pool({ connectionString: authUrl, max: 2 });

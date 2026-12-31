@@ -1,6 +1,5 @@
-import path from 'node:path';
+import '../../../../tests/support/integration.js';
 import crypto from 'node:crypto';
-import dotenv from 'dotenv';
 import { QueueEvents } from 'bullmq';
 import { parseWorkerEnv } from '../../src/config/env.js';
 import { createWorkerLogger } from '../../src/lib/logger.js';
@@ -15,8 +14,6 @@ import {
 import { evaluateWorkflowConditions } from '../../src/workflows/workflow.evaluator.js';
 import { createWorkerMailer, type WorkerMailer } from '../../src/workflows/workflow.mailer.js';
 import { createWorkflowWorker, WorkflowProcessor } from '../../src/workflows/workflow.processor.js';
-
-dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
 
 const IDS = {
   orgs: {
@@ -52,15 +49,6 @@ describe('Phase 4C — Live PostgreSQL, Redis & Mailpit Workflow Automation Suit
   const cleanupRuleIds: string[] = [];
 
   beforeAll(async () => {
-    const dbUrl = new URL(env.DATABASE_URL);
-    if (
-      (dbUrl.hostname !== '127.0.0.1' && dbUrl.hostname !== 'localhost') ||
-      (dbUrl.port || '5432') !== '5432' ||
-      dbUrl.pathname !== '/worksphere'
-    ) {
-      throw new Error('REFUSED: Phase 4C worker tests only target local 127.0.0.1:5432/worksphere');
-    }
-
     db = new WorkerDbClient(env.DATABASE_URL);
     queues = createWorkerQueues(env.REDIS_URL, queuePrefix);
     wfQueueEvents = new QueueEvents(QUEUE_NAMES.WORKFLOWS, {

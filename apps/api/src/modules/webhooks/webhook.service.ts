@@ -102,6 +102,7 @@ export class WebhookService {
           secretKeyVersion: keyVersion,
           secretPrefix: prefix,
           isActive: input.isActive,
+          authorizedById: meta.actorUserId,
         });
 
         await this.repo.insertAuditLog(client, {
@@ -181,12 +182,18 @@ export class WebhookService {
     const updated = await this.dbPools.appDb.withTenantTx(
       { organizationId, userId: meta.actorUserId },
       async (client) => {
-        const row = await this.repo.updateEndpoint(client, organizationId, webhookId, {
-          name: input.name,
-          url: safeUrl,
-          subscribedEvents: input.subscribedEvents,
-          isActive: input.isActive,
-        });
+        const row = await this.repo.updateEndpoint(
+          client,
+          organizationId,
+          webhookId,
+          meta.actorUserId,
+          {
+            name: input.name,
+            url: safeUrl,
+            subscribedEvents: input.subscribedEvents,
+            isActive: input.isActive,
+          },
+        );
         if (!row) {
           throw new NotFoundError('Webhook endpoint not found', 'WEBHOOK_NOT_FOUND');
         }

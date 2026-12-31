@@ -126,6 +126,8 @@ model User {
   taskActivities    TaskActivity[]     @relation("TaskActivityActor")
   auditLogs         AuditLog[]         @relation("AuditLogActor")
   platformAuditLogs PlatformAuditLog[] @relation("PlatformAuditActor")
+  webhookEndpoints  WebhookEndpoint[]  @relation("WebhookAuthorizer")
+  workflowRules     WorkflowRule[]     @relation("WorkflowRuleAuthorizer")
 
   @@map("users")
 }
@@ -346,9 +348,9 @@ model Comment {
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  task             Task         @relation(fields: [organizationId, taskId], references: [organizationId, id], onDelete: Cascade)
-  author           User         @relation("CommentAuthor", fields: [authorId], references: [id], onDelete: Restrict)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  task         Task         @relation(fields: [organizationId, taskId], references: [organizationId, id], onDelete: Cascade)
+  author       User         @relation("CommentAuthor", fields: [authorId], references: [id], onDelete: Restrict)
 
   @@index([organizationId, taskId, createdAt(sort: Asc)])
   @@map("comments")
@@ -365,9 +367,9 @@ model Attachment {
   storageKey     String   @unique @map("storage_key") @db.Text
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  organization       Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  task               Task         @relation(fields: [organizationId, taskId], references: [organizationId, id], onDelete: Cascade)
-  uploadedBy         User         @relation("AttachmentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  task         Task         @relation(fields: [organizationId, taskId], references: [organizationId, id], onDelete: Cascade)
+  uploadedBy   User         @relation("AttachmentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
 
   @@index([organizationId, taskId])
   @@map("attachments")
@@ -406,10 +408,12 @@ model WorkflowRule {
   actionType     WorkflowActionType  @map("action_type")
   actionConfig   Json                @map("action_config")
   isActive       Boolean             @default(true) @map("is_active")
+  authorizedById String?             @map("authorized_by_id") @db.Uuid
   createdAt      DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  authorizedBy User?               @relation("WorkflowRuleAuthorizer", fields: [authorizedById], references: [id], onDelete: SetNull)
   executions   WorkflowExecution[]
 
   @@unique([organizationId, id])
@@ -528,10 +532,12 @@ model WebhookEndpoint {
   secretRotatedAt  DateTime? @map("secret_rotated_at") @db.Timestamptz(6)
   isActive         Boolean   @default(true) @map("is_active")
   deletedAt        DateTime? @map("deleted_at") @db.Timestamptz(6)
+  authorizedById   String?   @map("authorized_by_id") @db.Uuid
   createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   organization Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  authorizedBy User?             @relation("WebhookAuthorizer", fields: [authorizedById], references: [id], onDelete: SetNull)
   deliveries   WebhookDelivery[]
 
   @@unique([organizationId, id])

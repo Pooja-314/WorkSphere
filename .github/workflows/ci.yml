@@ -67,54 +67,9 @@ jobs:
     name: Node Integration, Worker & DB RLS Tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_DB: worksphere
-          POSTGRES_USER: worksphere_bootstrap
-          POSTGRES_PASSWORD: ci_ephemeral_bootstrap_pw
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd="pg_isready -U worksphere_bootstrap -d worksphere"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=10
-
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd="redis-cli ping"
-          --health-interval=5s
-          --health-timeout=3s
-          --health-retries=10
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Start MinIO object storage container
-        run: |
-          set -euo pipefail
-          docker run -d --name worksphere-ci-minio \
-            -p 9000:9000 \
-            -e MINIO_ROOT_USER=worksphere_ci_minio \
-            -e MINIO_ROOT_PASSWORD=ci_ephemeral_minio_password \
-            pgsty/minio@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 \
-            server /data
-          for i in $(seq 1 20); do
-            if curl -fsS http://127.0.0.1:9000/minio/health/live >/dev/null 2>&1; then
-              echo "MinIO is ready."
-              exit 0
-            fi
-            sleep 1
-          done
-          docker logs worksphere-ci-minio || true
-          echo "ERROR: MinIO failed to become healthy within 20s" >&2
-          exit 1
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -122,97 +77,27 @@ jobs:
           node-version: '22'
           cache: npm
 
-      - name: Install PostgreSQL client tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
-
       - name: Install dependencies
         run: npm ci
 
       - name: Build shared-types workspace
         run: npm run build -w @worksphere/shared-types
 
-      - name: Generate ephemeral CI role passwords and secrets
-        run: |
-          set -euo pipefail
-          ADMIN_PW="$(openssl rand -hex 24)"
-          APP_PW="$(openssl rand -hex 24)"
-          AUTH_PW="$(openssl rand -hex 24)"
-          AUDITOR_PW="$(openssl rand -hex 24)"
-          JWT_SECRET="$(openssl rand -hex 32)"
-          COOKIE_SECRET="$(openssl rand -hex 32)"
-          WEBHOOK_KEY="$(openssl rand -hex 32)"
-          ANALYTICS_TOK="$(openssl rand -hex 32)"
-          SEED_PW="$(openssl rand -hex 16)"
+      # The same commands as on a developer's computer, see docs/testing/integration-tests.md
+      - name: Test the integration environment checks
+        run: npm run test:env
 
-          {
-            echo "POSTGRES_DB=worksphere"
-            echo "POSTGRES_USER=worksphere_bootstrap"
-            echo "POSTGRES_BOOTSTRAP_USER=worksphere_bootstrap"
-            echo "POSTGRES_BOOTSTRAP_PASSWORD=ci_ephemeral_bootstrap_pw"
-            echo "POSTGRES_ADMIN_USER=worksphere_admin"
-            echo "POSTGRES_ADMIN_PASSWORD=${ADMIN_PW}"
-            echo "POSTGRES_APP_USER=worksphere_app"
-            echo "POSTGRES_APP_PASSWORD=${APP_PW}"
-            echo "POSTGRES_AUTHENTICATOR_USER=worksphere_authenticator"
-            echo "POSTGRES_AUTHENTICATOR_PASSWORD=${AUTH_PW}"
-            echo "POSTGRES_PLATFORM_AUDITOR_USER=worksphere_platform_auditor"
-            echo "POSTGRES_PLATFORM_AUDITOR_PASSWORD=${AUDITOR_PW}"
-            echo "DATABASE_URL=postgresql://worksphere_app:${APP_PW}@127.0.0.1:5432/worksphere?schema=public"
-            echo "DATABASE_MIGRATION_URL=postgresql://worksphere_admin:${ADMIN_PW}@127.0.0.1:5432/worksphere?schema=public"
-            echo "DATABASE_AUTH_URL=postgresql://worksphere_authenticator:${AUTH_PW}@127.0.0.1:5432/worksphere?schema=public"
-            echo "DATABASE_PLATFORM_AUDIT_URL=postgresql://worksphere_platform_auditor:${AUDITOR_PW}@127.0.0.1:5432/worksphere?schema=public"
-            echo "REDIS_URL=redis://127.0.0.1:6379"
-            echo "STORAGE_ENDPOINT=http://127.0.0.1:9000"
-            echo "STORAGE_REGION=us-east-1"
-            echo "STORAGE_BUCKET=worksphere-attachments"
-            echo "STORAGE_ACCESS_KEY=worksphere_ci_minio"
-            echo "STORAGE_SECRET_KEY=ci_ephemeral_minio_password"
-            echo "STORAGE_FORCE_PATH_STYLE=true"
-            echo "NODE_ENV=test"
-            echo "LOG_LEVEL=silent"
-            echo "CORS_ORIGINS=http://localhost:3000"
-            echo "JWT_ACCESS_SECRET=${JWT_SECRET}"
-            echo "COOKIE_SECRET=${COOKIE_SECRET}"
-            echo "COOKIE_DOMAIN=localhost"
-            echo "COOKIE_SECURE=false"
-            echo "EMAIL_PROVIDER=memory"
-            echo "WEBHOOK_ENCRYPTION_KEYS=1:${WEBHOOK_KEY}"
-            echo "WEBHOOK_ENCRYPTION_ACTIVE_KEY_VERSION=1"
-            echo "ANALYTICS_SERVICE_URL=http://127.0.0.1:8000"
-            echo "ANALYTICS_SERVICE_TOKEN=${ANALYTICS_TOK}"
-            echo "SEED_DEFAULT_PASSWORD=${SEED_PW}"
-          } >> "$GITHUB_ENV"
+      - name: Create .env.test with random credentials
+        run: npm run test:env:create
 
-          for secret in "$ADMIN_PW" "$APP_PW" "$AUTH_PW" "$AUDITOR_PW" "$JWT_SECRET" "$COOKIE_SECRET" "$WEBHOOK_KEY" "$ANALYTICS_TOK" "$SEED_PW"; do
-            echo "::add-mask::${secret}"
-          done
+      - name: Start isolated PostgreSQL, Redis, Mailpit and MinIO
+        run: npm run test:infra:up
 
-      - name: Initialize 6-role PostgreSQL security architecture
-        env:
-          PGHOST: 127.0.0.1
-          PGPORT: '5432'
-          PGPASSWORD: ${{ env.POSTGRES_BOOTSTRAP_PASSWORD }}
-        run: sh infra/docker/postgres/01-init-roles.sh
+      - name: Migrate, apply ownership, run the release checks and seed
+        run: npm run test:infra:prepare
 
-      - name: Apply Prisma migrations (as worksphere_admin)
-        run: npx prisma migrate deploy
-
-      - name: Apply SECURITY DEFINER ownership and privilege assertions
-        env:
-          PGHOST: 127.0.0.1
-          PGPORT: '5432'
-          PGPASSWORD: ${{ env.POSTGRES_BOOTSTRAP_PASSWORD }}
-        run: >-
-          psql -v ON_ERROR_STOP=1
-          --username "${POSTGRES_BOOTSTRAP_USER}"
-          --dbname "${POSTGRES_DB}"
-          -f infra/docker/postgres/02-apply-definer-ownership.sql
-
-      - name: Seed database fixtures
-        run: npm run db:seed
-
-      - name: Run PostgreSQL RLS & schema security tests
-        run: npm run test:db
+      - name: Run PostgreSQL RLS, backup and release tests
+        run: npm run test:integration:db
 
       - name: Run Worker tests
         run: npm run test -w @worksphere/worker
@@ -220,9 +105,33 @@ jobs:
       - name: Run API unit & integration tests
         run: npm run test -w @worksphere/api
 
-      - name: Stop MinIO object storage container
+      - name: Show service logs
+        if: failure()
+        run: npm run test:infra:logs
+
+      - name: Remove the test services and their volumes
         if: always()
-        run: docker rm -f worksphere-ci-minio || true
+        run: npm run test:infra:reset
+
+  windows-test-env:
+    name: Test Environment Safety Checks (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run the safety checks
+        run: npm run test:env
 
   python-tests:
     name: Python Processor & Analytics Tests
@@ -284,6 +193,12 @@ jobs:
           fi
           echo "Secret pattern scan passed with zero findings."
 
+      - name: Lint workflows and deployment scripts
+        run: |
+          set -euo pipefail
+          docker run --rm -v "${PWD}:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -shellcheck=
+          shellcheck infra/deploy/*.sh
+
       - name: Lint Dockerfiles with Hadolint
         uses: hadolint/hadolint-action@v3.1.0
         with:
@@ -292,7 +207,7 @@ jobs:
 
       - name: Lint remaining Dockerfiles with Hadolint
         run: |
-          for df in apps/worker/Dockerfile apps/analytics/Dockerfile apps/web/Dockerfile; do
+          for df in apps/worker/Dockerfile apps/analytics/Dockerfile apps/web/Dockerfile infra/docker/migrate.Dockerfile infra/docker/test-runner.Dockerfile; do
             echo "Validating ${df}..."
             docker run --rm -i hadolint/hadolint:v2.12.0-alpine hadolint --failure-threshold error - < "${df}"
           done
@@ -316,6 +231,8 @@ jobs:
             dockerfile: apps/analytics/Dockerfile
           - service: web
             dockerfile: apps/web/Dockerfile
+          - service: migrate
+            dockerfile: infra/docker/migrate.Dockerfile
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

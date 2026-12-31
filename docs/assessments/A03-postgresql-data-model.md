@@ -16,13 +16,16 @@ WorkSphere uses **PostgreSQL 16** as its sole transactional system of record, ma
 | Outbox & Webhooks    | `outbox_events`, `webhook_events`, `webhook_endpoints`, `webhook_deliveries`    | `FORCE RLS` + `trg_outbox_events_transition` + `trg_webhook_deliveries_transition`    |
 | Immutable Audit Logs | `audit_logs`, `platform_audit_logs`                                             | `REVOKE UPDATE, DELETE` + append-only triggers; `platform_audit_logs` isolated reader |
 
-## 3. Ordered Migrations (5 Migrations)
+## 3. Ordered Migrations (8 Migrations)
 
 1. `202612050001_init_schema`: Creates all core enums, tables, composite tenant foreign keys, unique constraints, and B-tree/partial indexes.
 2. `202612050002_enable_rls_and_functions`: Creates the `private` schema, enables `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY`, defines tenant/user RLS policies, installs append-only and state-machine triggers, and creates the initial 6 `private.*` `SECURITY DEFINER` functions.
 3. `202612060001_fix_invitations_select_rls_for_acceptance`: Refines `public.invitations` `SELECT` RLS so authenticated invitees can read and accept their own email-matched invitation without leaking `token_hash`.
 4. `202612060002_add_outbox_pending_org_discovery`: Adds `private.outbox_list_pending_org_ids(INT, INT)` with column-level `SELECT (organization_id, status, attempts, created_at)` only on `public.outbox_events` so the worker discovers tenants with pending outbox events without reading payloads.
 5. `202612060003_add_outbound_webhooks_and_overdue_discovery`: Adds `public.webhook_endpoints`, `public.webhook_deliveries`, `private.enforce_webhook_delivery_transition()`, and `private.tasks_list_overdue_org_ids(INT)` with column-level `SELECT (organization_id, status, due_date)` on `public.tasks`.
+6. `202612240001_allow_removing_members_with_history`: Points comment authors and file uploaders at `users`, so members with history can be removed.
+7. `202612250001_record_who_authorized_webhooks`: Adds `authorized_by_id` to `webhook_endpoints` and `workflow_rules`, fills it from the audit log where one author is certain, and pauses the other webhooks.
+8. `202612250002_protect_migration_history`: Leaves `worksphere_admin` as the only role with rights on Prisma's `_prisma_migrations` table.
 
 ## 4. Six-Role PostgreSQL Privilege Architecture
 

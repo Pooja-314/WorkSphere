@@ -48,6 +48,10 @@ User-defined conditions are validated strictly via Zod and evaluated by [`apps/w
 
 Migration `202612060003_add_outbound_webhooks_and_overdue_discovery` introduces `public.webhook_endpoints`, `public.webhook_deliveries`, `private.enforce_webhook_delivery_transition()`, and `private.tasks_list_overdue_org_ids(INT)` under `FORCE ROW LEVEL SECURITY` and least-privilege grants.
 
+### Who may receive data
+
+Each endpoint and rule records `authorized_by_id`: the person who set its address or last turned it on. Endpoints and `DISPATCH_WEBHOOK` rules are switched off when that person is removed, leaves, or loses `webhook:write`. The worker also checks on fan-out, on every attempt including retries and replays, and once more just before the connection opens. A refused delivery stays in the history as `DEAD_LETTER`. Another manager can take over an address by turning it back on.
+
 ### 6.1 Webhooks REST API (`/api/v1/organizations/:orgId/webhooks`)
 
 | Method   | Path                                                                  | Permission                                             | Purpose                                                                                                                       |

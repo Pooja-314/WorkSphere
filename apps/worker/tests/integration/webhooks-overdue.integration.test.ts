@@ -1,7 +1,6 @@
+import '../../../../tests/support/integration.js';
 import http from 'node:http';
-import path from 'node:path';
 import crypto from 'node:crypto';
-import dotenv from 'dotenv';
 import { parseWorkerEnv } from '../../src/config/env.js';
 import { createWorkerLogger } from '../../src/lib/logger.js';
 import { WorkerDbClient } from '../../src/db/workerDb.js';
@@ -26,12 +25,13 @@ import {
 } from '../../src/webhooks/webhook.processor.js';
 import { OverdueTaskScanner } from '../../src/webhooks/overdue.scanner.js';
 
-dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
-
 const IDS = {
   orgs: {
     alpha: '20000000-0000-4000-8000-000000000001',
     beta: '20000000-0000-4000-8000-000000000002',
+  },
+  users: {
+    alphaOwner: '10000000-0000-4000-8000-000000000011',
   },
   projects: {
     alphaLaunch: '40000000-0000-4000-8000-000000000001',
@@ -190,6 +190,7 @@ describe('Phase 4 Batch 4D — Worker Outbound Webhooks, SSRF, Retries & Overdue
       url: `http://hooks.worksphere.test:${serverPort}${hostPath}`,
       body: JSON.stringify({ pinned: true }),
       headers: { 'X-WorkSphere-Event': 'task.created' },
+      beforeSend: async () => undefined,
       timeoutMs: 2000,
       ssrfOptions: {
         allowLoopbackForTest: true,
@@ -206,6 +207,7 @@ describe('Phase 4 Batch 4D — Worker Outbound Webhooks, SSRF, Retries & Overdue
       url: 'http://hooks.worksphere.test/',
       body: '{}',
       headers: { 'X-WorkSphere-Event': 'task.created' },
+      beforeSend: async () => undefined,
       timeoutMs: 2000,
       ssrfOptions: { lookup: async () => Promise.reject(new Error('EAI_AGAIN')) },
     }).catch((err: unknown) => err);
@@ -219,6 +221,7 @@ describe('Phase 4 Batch 4D — Worker Outbound Webhooks, SSRF, Retries & Overdue
         url: `http://hooks.worksphere.test:${serverPort}/slow-loris`,
         body: JSON.stringify({ slow: true }),
         headers: { 'X-WorkSphere-Event': 'task.created' },
+        beforeSend: async () => undefined,
         timeoutMs: 300,
         ssrfOptions: {
           allowLoopbackForTest: true,
@@ -283,9 +286,9 @@ describe('Phase 4 Batch 4D — Worker Outbound Webhooks, SSRF, Retries & Overdue
       await c.query(
         `INSERT INTO public.webhook_endpoints (
            id, organization_id, name, url, subscribed_events,
-           secret_ciphertext, secret_key_version, secret_prefix, is_active, updated_at
+           secret_ciphertext, secret_key_version, secret_prefix, authorized_by_id, is_active, updated_at
          )
-         VALUES ($1, $2, 'Worker E2E Hook', $3, ARRAY['task.created'], $4, $5, $6, true, now())`,
+         VALUES ($1, $2, 'Worker E2E Hook', $3, ARRAY['task.created'], $4, $5, $6, $7, true, now())`,
         [
           endpointId,
           IDS.orgs.alpha,
@@ -293,6 +296,7 @@ describe('Phase 4 Batch 4D — Worker Outbound Webhooks, SSRF, Retries & Overdue
           ciphertext,
           keyVersion,
           signingSecret.slice(0, 14),
+          IDS.users.alphaOwner,
         ],
       );
     });

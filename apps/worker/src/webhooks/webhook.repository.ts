@@ -1,4 +1,19 @@
+import { WEBHOOK_MANAGER_ROLES } from '@worksphere/shared-types';
 import type { PoolClient } from 'pg';
+
+/**
+ * SQL condition: the person who set this row's address may still manage webhooks. Without it a
+ * removed member's own address would keep receiving the organization's data. NULL never matches.
+ */
+export const authorizerIsManagerSql = (alias: string): string => `EXISTS (
+  SELECT 1
+  FROM public.memberships m
+  JOIN public.users u ON u.id = m.user_id
+  WHERE m.organization_id = ${alias}.organization_id
+    AND m.user_id = ${alias}.authorized_by_id
+    AND m.role IN (${WEBHOOK_MANAGER_ROLES.map((role) => `'${role}'`).join(', ')})
+    AND u.is_active = true
+)`;
 
 export interface ActiveWebhookEndpointRow {
   id: string;
@@ -28,6 +43,7 @@ export interface WebhookDeliveryWithEndpointRow {
   endpoint_secret_key_version: number;
   endpoint_is_active: boolean;
   endpoint_deleted_at: Date | null;
+  endpoint_is_authorized: boolean;
 }
 
 export class WorkerWebhookRepository {
@@ -40,11 +56,12 @@ export class WorkerWebhookRepository {
       `SELECT
          id, organization_id, name, url, subscribed_events,
          secret_ciphertext, secret_key_version, is_active, deleted_at
-       FROM public.webhook_endpoints
+       FROM public.webhook_endpoints e
        WHERE organization_id = $1
          AND is_active = true
          AND deleted_at IS NULL
          AND $2 = ANY(subscribed_events)
+         AND ${authorizerIsManagerSql('e')}
        ORDER BY created_at ASC`,
       [organizationId, eventType],
     );
@@ -130,7 +147,8 @@ export class WorkerWebhookRepository {
          e.secret_ciphertext AS endpoint_secret_ciphertext,
          e.secret_key_version AS endpoint_secret_key_version,
          e.is_active AS endpoint_is_active,
-         e.deleted_at AS endpoint_deleted_at
+         e.deleted_at AS endpoint_deleted_at,
+         ${authorizerIsManagerSql('e')} AS endpoint_is_authorized
        FROM public.webhook_deliveries d
        JOIN public.webhook_endpoints e
          ON e.organization_id = d.organization_id
