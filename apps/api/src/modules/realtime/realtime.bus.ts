@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import net from 'node:net';
-import tls from 'node:tls';
+import { Redis } from 'ioredis';
 import { z } from 'zod';
 import { ServiceUnavailableError } from '../../lib/errors.js';
 
@@ -72,126 +71,12 @@ const DEFAULT_MAX_DEDUP_ENTRIES = 1000;
 const DEFAULT_RECONNECT_BASE_MS = 250;
 const DEFAULT_RECONNECT_MAX_MS = 5_000;
 
-interface ParsedRedisEndpoint {
-  host: string;
-  port: number;
-  useTls: boolean;
-  username?: string;
-  password?: string;
-  db?: number;
-}
-
-function parseRedisUrl(rawUrl: string): ParsedRedisEndpoint {
-  const parsed = new URL(rawUrl);
-  const useTls = parsed.protocol === 'rediss:';
-  const port = parsed.port ? Number.parseInt(parsed.port, 10) : 6379;
-  const host = parsed.hostname || '127.0.0.1';
-  const username = parsed.username ? decodeURIComponent(parsed.username) : undefined;
-  const password = parsed.password ? decodeURIComponent(parsed.password) : undefined;
-  let db: number | undefined;
-  if (parsed.pathname && parsed.pathname.length > 1) {
-    const dbNum = Number.parseInt(parsed.pathname.slice(1), 10);
-    if (Number.isInteger(dbNum) && dbNum >= 0) {
-      db = dbNum;
-    }
-  }
-  return { host, port, useTls, username, password, db };
-}
-
-function encodeRespCommand(args: string[]): Buffer {
-  const parts: Buffer[] = [Buffer.from(`*${args.length}\r\n`, 'utf8')];
-  for (const arg of args) {
-    const buf = Buffer.from(arg, 'utf8');
-    parts.push(Buffer.from(`$${buf.length}\r\n`, 'utf8'), buf, Buffer.from('\r\n', 'utf8'));
-  }
-  return Buffer.concat(parts);
-}
-
-type RespValue = string | number | null | RespValue[];
-
-interface ParseResult {
-  value: RespValue;
-  nextOffset: number;
-}
-
-function parseRespValue(buffer: Buffer, offset: number): ParseResult | null {
-  if (offset >= buffer.length) {
-    return null;
-  }
-  const prefix = buffer[offset];
-  const crlfIndex = buffer.indexOf('\r\n', offset + 1);
-  if (crlfIndex === -1) {
-    return null;
-  }
-
-  // Simple String (+), Error (-), Integer (:)
-  if (prefix === 0x2b || prefix === 0x2d) {
-    return {
-      value: buffer.subarray(offset + 1, crlfIndex).toString('utf8'),
-      nextOffset: crlfIndex + 2,
-    };
-  }
-  if (prefix === 0x3a) {
-    return {
-      value: Number.parseInt(buffer.subarray(offset + 1, crlfIndex).toString('utf8'), 10),
-      nextOffset: crlfIndex + 2,
-    };
-  }
-
-  // Bulk String ($)
-  if (prefix === 0x24) {
-    const len = Number.parseInt(buffer.subarray(offset + 1, crlfIndex).toString('utf8'), 10);
-    if (len === -1) {
-      return { value: null, nextOffset: crlfIndex + 2 };
-    }
-    const start = crlfIndex + 2;
-    const end = start + len;
-    if (buffer.length < end + 2) {
-      return null;
-    }
-    return {
-      value: buffer.subarray(start, end).toString('utf8'),
-      nextOffset: end + 2,
-    };
-  }
-
-  // Array (*)
-  if (prefix === 0x2a) {
-    const count = Number.parseInt(buffer.subarray(offset + 1, crlfIndex).toString('utf8'), 10);
-    if (count === -1) {
-      return { value: null, nextOffset: crlfIndex + 2 };
-    }
-    const items: RespValue[] = [];
-    let cursor = crlfIndex + 2;
-    for (let i = 0; i < count; i += 1) {
-      const item = parseRespValue(buffer, cursor);
-      if (!item) {
-        return null;
-      }
-      items.push(item.value);
-      cursor = item.nextOffset;
-    }
-    return { value: items, nextOffset: cursor };
-  }
-
-  // Unexpected byte — skip past line to avoid infinite loop
-  return { value: null, nextOffset: crlfIndex + 2 };
-}
-
-class MinimalRedisPubSubBridge {
-  private readonly endpoint: ParsedRedisEndpoint;
-  private readonly onMessage: (channel: string, payload: string) => void;
-  private readonly reconnectBaseMs: number;
-  private readonly reconnectMaxMs: number;
-
-  private subSocket: net.Socket | tls.TLSSocket | null = null;
-  private pubSocket: net.Socket | tls.TLSSocket | null = null;
-  private subBuffer: Buffer = Buffer.alloc(0);
-  private subReady = false;
+/** Two connections, because a Redis connection in subscriber mode cannot publish. */
+class RedisPubSubBridge {
+  private readonly subscriber: Redis;
+  private readonly publisher: Redis;
+  private readonly subscribed: Promise<unknown>;
   private closed = false;
-  private reconnectAttempt = 0;
-  private reconnectTimer: NodeJS.Timeout | null = null;
-  private readyResolvers: Array<() => void> = [];
 
   constructor(
     redisUrl: string,
@@ -199,245 +84,57 @@ class MinimalRedisPubSubBridge {
     reconnectBaseMs = DEFAULT_RECONNECT_BASE_MS,
     reconnectMaxMs = DEFAULT_RECONNECT_MAX_MS,
   ) {
-    this.endpoint = parseRedisUrl(redisUrl);
-    this.onMessage = onMessage;
-    this.reconnectBaseMs = reconnectBaseMs;
-    this.reconnectMaxMs = reconnectMaxMs;
+    const shared = {
+      keepAlive: 15_000,
+      retryStrategy: (attempt: number): number =>
+        Math.min(reconnectMaxMs, reconnectBaseMs * 2 ** Math.min(attempt - 1, 6)),
+    };
+    // ioredis subscribes again by itself after every reconnect
+    this.subscriber = new Redis(redisUrl, { ...shared, maxRetriesPerRequest: null });
+    // Events published during an outage are dropped after one failed reconnect, not piled up
+    this.publisher = new Redis(redisUrl, { ...shared, lazyConnect: true, maxRetriesPerRequest: 1 });
+
+    // Without a listener an unreachable Redis would crash the process; retryStrategy handles recovery
+    this.subscriber.on('error', () => undefined);
+    this.publisher.on('error', () => undefined);
+
+    this.subscriber.on('pmessage', (_pattern: string, channel: string, payload: string) =>
+      onMessage(channel, payload),
+    );
+    this.subscribed = this.subscriber.psubscribe(REALTIME_REDIS_CHANNEL_PATTERN);
+    this.subscribed.catch(() => undefined);
   }
 
-  public start(): void {
-    if (this.closed || this.subSocket) {
-      return;
-    }
-    this.connectSubscriber();
-  }
-
-  public waitUntilReady(timeoutMs = 5_000): Promise<void> {
-    if (this.subReady) {
-      return Promise.resolve();
-    }
+  public async waitUntilReady(timeoutMs = 5_000): Promise<void> {
     if (this.closed) {
-      return Promise.reject(new Error('Redis Pub/Sub bridge is closed'));
+      throw new Error('Redis Pub/Sub bridge is closed');
     }
-    this.start();
-    return new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.readyResolvers = this.readyResolvers.filter((fn) => fn !== onReady);
-        reject(new Error(`Timed out after ${timeoutMs}ms waiting for Redis Pub/Sub bridge`));
-      }, timeoutMs);
-      timer.unref();
-
-      const onReady = (): void => {
-        clearTimeout(timer);
-        resolve();
-      };
-      this.readyResolvers.push(onReady);
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`Timed out after ${timeoutMs}ms waiting for Redis Pub/Sub bridge`)),
+        timeoutMs,
+      );
     });
+    try {
+      await Promise.race([this.subscribed, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   public publish(channel: string, payload: string): void {
     if (this.closed) {
       return;
     }
-    const socket = this.ensurePublisherSocket();
-    if (!socket || socket.destroyed) {
-      return;
-    }
-    try {
-      socket.write(encodeRespCommand(['PUBLISH', channel, payload]));
-    } catch {
-      // Best-effort cross-process fan-out; never crash local in-process delivery
-    }
+    // Best-effort cross-process fan-out; local in-process delivery has already happened
+    this.publisher.publish(channel, payload).catch(() => undefined);
   }
 
-  public async close(): Promise<void> {
+  public close(): void {
     this.closed = true;
-    this.subReady = false;
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    this.readyResolvers = [];
-
-    const sockets = [this.subSocket, this.pubSocket];
-    this.subSocket = null;
-    this.pubSocket = null;
-    this.subBuffer = Buffer.alloc(0);
-
-    await Promise.all(
-      sockets.map(
-        (sock) =>
-          new Promise<void>((resolve) => {
-            if (!sock || sock.destroyed) {
-              resolve();
-              return;
-            }
-            const done = (): void => resolve();
-            sock.once('close', done);
-            try {
-              sock.write(encodeRespCommand(['QUIT']));
-            } catch {
-              // ignore write error on closing socket
-            }
-            sock.destroy();
-            setImmediate(done);
-          }),
-      ),
-    );
-  }
-
-  private openSocket(): net.Socket | tls.TLSSocket {
-    const socket = this.endpoint.useTls
-      ? tls.connect({
-          host: this.endpoint.host,
-          port: this.endpoint.port,
-          servername: this.endpoint.host,
-        })
-      : net.createConnection({
-          host: this.endpoint.host,
-          port: this.endpoint.port,
-        });
-    socket.setNoDelay(true);
-    socket.setKeepAlive(true, 15_000);
-    return socket;
-  }
-
-  private sendAuthAndSelect(socket: net.Socket | tls.TLSSocket): void {
-    if (this.endpoint.password) {
-      if (this.endpoint.username && this.endpoint.username !== 'default') {
-        socket.write(encodeRespCommand(['AUTH', this.endpoint.username, this.endpoint.password]));
-      } else {
-        socket.write(encodeRespCommand(['AUTH', this.endpoint.password]));
-      }
-    }
-    if (this.endpoint.db !== undefined && this.endpoint.db > 0) {
-      socket.write(encodeRespCommand(['SELECT', String(this.endpoint.db)]));
-    }
-  }
-
-  private connectSubscriber(): void {
-    if (this.closed) {
-      return;
-    }
-
-    const socket = this.openSocket();
-    this.subSocket = socket;
-    this.subBuffer = Buffer.alloc(0);
-
-    socket.on('connect', () => {
-      if (this.closed || this.subSocket !== socket) {
-        socket.destroy();
-        return;
-      }
-      this.reconnectAttempt = 0;
-      this.sendAuthAndSelect(socket);
-      socket.write(encodeRespCommand(['PSUBSCRIBE', REALTIME_REDIS_CHANNEL_PATTERN]));
-    });
-
-    socket.on('data', (chunk: Buffer) => {
-      if (this.closed || this.subSocket !== socket) {
-        return;
-      }
-      this.subBuffer = Buffer.concat([this.subBuffer, chunk]);
-      this.drainSubBuffer();
-    });
-
-    const handleDisconnect = (): void => {
-      if (this.subSocket === socket) {
-        this.subSocket = null;
-        this.subReady = false;
-      }
-      if (!this.closed) {
-        this.scheduleReconnect();
-      }
-    };
-
-    socket.on('error', () => {
-      // Swallowed intentionally; 'close' triggers graceful reconnect
-    });
-    socket.on('close', handleDisconnect);
-  }
-
-  private drainSubBuffer(): void {
-    let offset = 0;
-    while (offset < this.subBuffer.length) {
-      const parsed = parseRespValue(this.subBuffer, offset);
-      if (!parsed) {
-        break;
-      }
-      offset = parsed.nextOffset;
-      this.handleRespFrame(parsed.value);
-    }
-    if (offset > 0) {
-      this.subBuffer = this.subBuffer.subarray(offset);
-    }
-  }
-
-  private handleRespFrame(frame: RespValue): void {
-    if (!Array.isArray(frame) || frame.length < 3) {
-      return;
-    }
-    const kind = frame[0];
-    if (kind === 'psubscribe') {
-      this.subReady = true;
-      const resolvers = this.readyResolvers.splice(0, this.readyResolvers.length);
-      for (const resolve of resolvers) {
-        resolve();
-      }
-      return;
-    }
-    if (kind === 'pmessage' && frame.length >= 4) {
-      const channel = frame[2];
-      const payload = frame[3];
-      if (typeof channel === 'string' && typeof payload === 'string') {
-        this.onMessage(channel, payload);
-      }
-    }
-  }
-
-  private scheduleReconnect(): void {
-    if (this.closed || this.reconnectTimer) {
-      return;
-    }
-    const delay = Math.min(
-      this.reconnectMaxMs,
-      this.reconnectBaseMs * 2 ** Math.min(this.reconnectAttempt, 6),
-    );
-    this.reconnectAttempt += 1;
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      this.connectSubscriber();
-    }, delay);
-    this.reconnectTimer.unref();
-  }
-
-  private ensurePublisherSocket(): net.Socket | tls.TLSSocket | null {
-    if (this.closed) {
-      return null;
-    }
-    if (this.pubSocket && !this.pubSocket.destroyed) {
-      return this.pubSocket;
-    }
-    const socket = this.openSocket();
-    this.pubSocket = socket;
-    // Queued now, not on 'connect': the caller's PUBLISH is queued next and must come after AUTH
-    this.sendAuthAndSelect(socket);
-
-    socket.on('data', () => {
-      // Drain responses so kernel receive buffer never backs up
-    });
-
-    socket.on('error', () => {
-      // Handled on close; next publish lazily reconnects
-    });
-
-    socket.on('close', () => {
-      if (this.pubSocket === socket) {
-        this.pubSocket = null;
-      }
-    });
-
-    return socket;
+    this.subscriber.disconnect();
+    this.publisher.disconnect();
   }
 }
 
@@ -464,7 +161,7 @@ export class TenantEventBus {
   private readonly reconnectMaxMs: number;
   private readonly counts = new Map<string, number>();
   private readonly seenEventIds = new Set<string>();
-  private redisBridge: MinimalRedisPubSubBridge | null = null;
+  private redisBridge: RedisPubSubBridge | null = null;
   private activeRedisUrl: string | null = null;
 
   constructor(options: TenantEventBusOptions = {}) {
@@ -510,16 +207,15 @@ export class TenantEventBus {
       return;
     }
     if (this.redisBridge) {
-      void this.redisBridge.close();
+      this.redisBridge.close();
     }
     this.activeRedisUrl = redisUrl;
-    this.redisBridge = new MinimalRedisPubSubBridge(
+    this.redisBridge = new RedisPubSubBridge(
       redisUrl,
       (channel, payload) => this.handleRedisMessage(channel, payload),
       this.reconnectBaseMs,
       this.reconnectMaxMs,
     );
-    this.redisBridge.start();
   }
 
   public async waitUntilRedisReady(timeoutMs = 5_000): Promise<void> {
@@ -652,7 +348,7 @@ export class TenantEventBus {
       const bridge = this.redisBridge;
       this.redisBridge = null;
       this.activeRedisUrl = null;
-      await bridge.close();
+      bridge.close();
     }
   }
 }
