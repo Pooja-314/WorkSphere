@@ -1,0 +1,135 @@
+# =============================================================================
+# Isolated services for integration tests. Separate project, containers, network,
+# volumes and ports from docker-compose.local.yml, so both can run side by side.
+#
+# Use the npm scripts (test:infra:*). They check .env.test first and ignore any
+# COMPOSE_* variables that could point a command at another project.
+# =============================================================================
+name: worksphere-integration
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: worksphere-integration-postgres
+    environment:
+      # Same port inside and outside, so one address works on Windows and in the runner
+      PGPORT: ${POSTGRES_PORT:?use npm run test:infra:up}
+      # The image trusts local TCP connections by default, and the runner uses one
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+      POSTGRES_DB: ${POSTGRES_DB:?use npm run test:infra:up}
+      POSTGRES_USER: ${POSTGRES_BOOTSTRAP_USER:?use npm run test:infra:up}
+      POSTGRES_PASSWORD: ${POSTGRES_BOOTSTRAP_PASSWORD:?use npm run test:infra:up}
+      POSTGRES_ADMIN_USER: ${POSTGRES_ADMIN_USER:?use npm run test:infra:up}
+      POSTGRES_ADMIN_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?use npm run test:infra:up}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:?use npm run test:infra:up}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?use npm run test:infra:up}
+      POSTGRES_AUTHENTICATOR_USER: ${POSTGRES_AUTHENTICATOR_USER:?use npm run test:infra:up}
+      POSTGRES_AUTHENTICATOR_PASSWORD: ${POSTGRES_AUTHENTICATOR_PASSWORD:?use npm run test:infra:up}
+      POSTGRES_PLATFORM_AUDITOR_USER: ${POSTGRES_PLATFORM_AUDITOR_USER:?use npm run test:infra:up}
+      POSTGRES_PLATFORM_AUDITOR_PASSWORD: ${POSTGRES_PLATFORM_AUDITOR_PASSWORD:?use npm run test:infra:up}
+    ports:
+      - '127.0.0.1:${POSTGRES_PORT}:${POSTGRES_PORT}'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/01-init-roles.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
+      - ./postgres/test/03-mark-integration-database.sql:/docker-entrypoint-initdb.d/03-mark-integration-database.sql:ro
+      # Run by test:infra:prepare after the migrations
+      - ./postgres/02-apply-definer-ownership.sql:/opt/worksphere/02-apply-definer-ownership.sql:ro
+      - ../deploy/assert-security.sql:/opt/worksphere/assert-security.sql:ro
+    networks: [integration]
+    healthcheck:
+      # Over TCP: during first start the server only listens on its socket
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 3s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    container_name: worksphere-integration-redis
+    command:
+      - redis-server
+      - --user
+      - worksphere_test
+      - 'on'
+      - '>${REDIS_PASSWORD:?use npm run test:infra:up}'
+      - '~*'
+      - '&*'
+      - '+@all'
+      - --user
+      - default
+      - 'off'
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    ports:
+      - '127.0.0.1:${REDIS_PORT:?use npm run test:infra:up}:6379'
+    volumes:
+      - redisdata:/data
+    networks: [integration]
+    healthcheck:
+      test: ['CMD-SHELL', 'redis-cli --user worksphere_test ping | grep -q PONG']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  mailpit:
+    image: axllent/mailpit:v1.21
+    container_name: worksphere-integration-mailpit
+    ports:
+      - '127.0.0.1:${SMTP_PORT:?use npm run test:infra:up}:1025'
+      - '127.0.0.1:${MAILPIT_UI_PORT:?use npm run test:infra:up}:8025'
+    networks: [integration]
+    healthcheck:
+      test: ['CMD', '/mailpit', 'readyz']
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  minio:
+    image: pgsty/minio@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
+    container_name: worksphere-integration-minio
+    command: ['server', '/data', '--console-address', ':9001']
+    environment:
+      MINIO_ROOT_USER: ${STORAGE_ACCESS_KEY:?use npm run test:infra:up}
+      MINIO_ROOT_PASSWORD: ${STORAGE_SECRET_KEY:?use npm run test:infra:up}
+    ports:
+      - '127.0.0.1:${STORAGE_PORT:?use npm run test:infra:up}:9000'
+      - '127.0.0.1:${STORAGE_CONSOLE_PORT:?use npm run test:infra:up}:9001'
+    volumes:
+      - miniodata:/data
+    networks: [integration]
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1:9000/minio/health/live']
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  # Runs the database, backup and release suites, which need bash and pg_dump 16.
+  # It shares the network of the test PostgreSQL container. There, 127.0.0.1 is that
+  # container, so these suites cannot reach a PostgreSQL server on this computer.
+  db-tests:
+    build:
+      context: ../..
+      dockerfile: infra/docker/test-runner.Dockerfile
+    image: worksphere-integration-runner
+    container_name: worksphere-integration-runner
+    profiles: [runner]
+    network_mode: service:postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ../../.env.test:/work/.env.test:ro
+
+volumes:
+  pgdata:
+    name: worksphere_integration_pgdata
+  redisdata:
+    name: worksphere_integration_redisdata
+  miniodata:
+    name: worksphere_integration_miniodata
+
+networks:
+  integration:
+    name: worksphere_integration

@@ -1,0 +1,72 @@
+# =============================================================================
+# WorkSphere Production Reverse Proxy (Caddy 2)
+#
+# - Terminates automatic HTTPS TLS (Let's Encrypt in prod, internal CA for localhost)
+# - Routes ONLY public application paths:
+#     /api/*        -> api:4000
+#     /analytics/*  -> analytics:8000 (strips /analytics prefix)
+#     /*            -> web:3000
+# - NEVER exposes PostgreSQL (5432), Redis (6379), MinIO (9000/9001), or Mailpit
+# =============================================================================
+
+{
+	admin off
+}
+
+{$WORKSPHERE_DOMAIN:localhost} {
+	encode zstd gzip
+
+	# Strict transport & browser security headers
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+		-X-Powered-By
+	}
+
+	# Core Express API & health endpoints
+	handle /api/* {
+		reverse_proxy api:4000 {
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Real-IP {remote_host}
+			health_uri /health
+			health_interval 15s
+			health_timeout 5s
+		}
+	}
+
+	handle /health {
+		reverse_proxy api:4000
+	}
+
+	handle /ready {
+		reverse_proxy api:4000
+	}
+
+	# Python FastAPI Analytics service (internal service-token authenticated)
+	handle_path /analytics/* {
+		reverse_proxy analytics:8000 {
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Real-IP {remote_host}
+			health_uri /health
+			health_interval 15s
+			health_timeout 5s
+		}
+	}
+
+	# Next.js Web application
+	handle {
+		reverse_proxy web:3000 {
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

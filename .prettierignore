@@ -6,3 +6,4 @@ package-lock.json
 .venv/
 __pycache__/
 docs/handbook-screenshots/
+next-env.d.ts

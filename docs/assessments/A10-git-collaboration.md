@@ -36,7 +36,7 @@ Examples:
 When the repository is pushed to GitHub, enable on `main`:
 
 1. Require a pull request before merging (at least 1 approval where collaborators exist; require review from Code Owners).
-2. Require status checks to pass before merging (`lint`, `typecheck`, `unit-tests`, `python-tests`).
+2. Require status checks to pass before merging (`node-quality`, `node-tests`, `python-tests`, `security-scan`, `docker-build`, `e2e-tests`).
 3. Require branches to be up to date before merging.
 4. Restrict force pushes and branch deletions on `main`.
 

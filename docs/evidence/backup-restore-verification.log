@@ -1,0 +1,22 @@
+# WorkSphere — Automated PostgreSQL Backup & Restore Verification Evidence
+# Target container: worksphere-postgres (isolated ephemeral temp DB restore)
+# Existing worksphere database and Docker volumes preserved untouched
+
+[2026-12-07T08:41:05Z] Starting PostgreSQL backup for database 'worksphere'...
+[2026-12-07T08:41:05Z] Backup created: /tmp/worksphere-backup-verify/worksphere_20261207T084105Z.dump (389211 bytes)
+[2026-12-07T08:41:05Z] SHA-256 manifest written: /tmp/worksphere-backup-verify/worksphere_20261207T084105Z.dump.sha256
+[2026-12-07T08:41:05Z] Retention pruning complete (removed 0 archive(s) older than 14 days).
+[2026-12-07T08:41:05Z] Verifying SHA-256 checksum for /tmp/worksphere-backup-verify/worksphere_20261207T084105Z.dump...
+worksphere_20261207T084105Z.dump: OK
+[2026-12-07T08:41:05Z] Creating temporary verification database 'worksphere_restore_verify_20261207084105_20991'...
+[2026-12-07T08:41:06Z] Restoring archive into 'worksphere_restore_verify_20261207084105_20991'...
+[2026-12-07T08:41:08Z] Running schema, row-integrity, and FORCE RLS assertions...
+[2026-12-07T08:41:08Z] Restore verification PASSED:
+  - Public application tables : 23 (min 23)
+  - FORCE RLS enabled tables  : 22 (min 22)
+  - Core table row summary    : users=15 organizations=3 memberships=9 projects=6 tasks=231 outbox_events=698 audit_logs=778
+[2026-12-07T08:41:08Z] Cleaning up temporary verification database 'worksphere_restore_verify_20261207084105_20991'...
+
+Post-verification databases (confirming temp verification DB was removed):
+postgres
+worksphere

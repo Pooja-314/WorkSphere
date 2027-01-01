@@ -1,0 +1,227 @@
+name: WorkSphere Release & Deployment
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Extra image tag for this commit (optional)'
+        required: false
+        type: string
+      rollback_tag:
+        description: 'If set, skips build/deploy and rolls back production to this known-good tag'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+# One release at a time: two would migrate the same database together
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  preflight:
+    name: Verify CI and Release Inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate image tags
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          ROLLBACK_TAG: ${{ inputs.rollback_tag }}
+        run: |
+          set -euo pipefail
+          for tag in "${RELEASE_TAG}" "${ROLLBACK_TAG}"; do
+            if [ -n "${tag}" ] && ! [[ "${tag}" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
+              echo "ERROR: Invalid image tag." >&2
+              exit 1
+            fi
+          done
+          if [[ "${RELEASE_TAG}" == sha-* ]]; then
+            echo "ERROR: Tags starting with sha- are reserved for the commit they name." >&2
+            exit 1
+          fi
+
+      - name: Require successful CI for this exact commit
+        if: ${{ inputs.rollback_tag == '' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: node infra/deploy/verify-ci.mjs
+
+  publish-images:
+    name: Publish Multi-Stage Images to GHCR
+    if: ${{ inputs.rollback_tag == '' }}
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+      image_prefix: ${{ steps.meta.outputs.image_prefix }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - service: api
+            dockerfile: apps/api/Dockerfile
+          - service: worker
+            dockerfile: apps/worker/Dockerfile
+          - service: analytics
+            dockerfile: apps/analytics/Dockerfile
+          - service: web
+            dockerfile: apps/web/Dockerfile
+          - service: migrate
+            dockerfile: infra/docker/migrate.Dockerfile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute immutable release tag and lowercase GHCR prefix
+        id: meta
+        env:
+          OWNER: ${{ github.repository_owner }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          OWNER_LOWER="$(echo "${OWNER}" | tr '[:upper:]' '[:lower:]')"
+          if [ -n "${RELEASE_TAG}" ]; then
+            TAG="${RELEASE_TAG}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="sha-${GITHUB_SHA::12}"
+          fi
+          echo "image_name_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          # Deployments use the commit's own tag, which no other commit can overwrite
+          echo "image_tag=sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "image_prefix=${REGISTRY}/${OWNER_LOWER}/worksphere" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push ${{ matrix.service }} image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: true
+          build-args: |
+            NEXT_PUBLIC_API_URL=${{ vars.NEXT_PUBLIC_API_URL || '/api/v1' }}
+            NEXT_PUBLIC_WS_URL=${{ vars.NEXT_PUBLIC_WS_URL || '/api/v1' }}
+          tags: |
+            ${{ steps.meta.outputs.image_prefix }}/${{ matrix.service }}:${{ steps.meta.outputs.image_name_tag }}
+            ${{ steps.meta.outputs.image_prefix }}/${{ matrix.service }}:${{ steps.meta.outputs.image_tag }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,scope=${{ matrix.service }},mode=max
+
+  deploy-staging:
+    name: Deploy to Staging & Run Health-Check Gate
+    if: ${{ inputs.rollback_tag == '' }}
+    needs: publish-images
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+      url: ${{ vars.STAGING_BASE_URL }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Migrate, roll out and health-check staging
+        env:
+          DEPLOY_HOST: ${{ secrets.STAGING_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.STAGING_DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+          BASE_URL: ${{ vars.STAGING_BASE_URL }}
+          RELEASE_DRY_RUN: ${{ vars.RELEASE_DRY_RUN }}
+          IMAGE_PREFIX: ${{ needs.publish-images.outputs.image_prefix }}
+          IMAGE_TAG: ${{ needs.publish-images.outputs.image_tag }}
+        run: infra/deploy/deploy-over-ssh.sh deploy staging
+
+  deploy-production:
+    name: Deploy to Production (Approval-Gated)
+    if: ${{ inputs.rollback_tag == '' }}
+    needs:
+      - publish-images
+      - deploy-staging
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.PROD_BASE_URL }}
+    timeout-minutes: 20
+    outputs:
+      rollout_started: ${{ steps.deploy.outputs.rollout_started }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Back up, migrate, roll out and health-check production
+        id: deploy
+        env:
+          DEPLOY_HOST: ${{ secrets.PROD_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.PROD_DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
+          BASE_URL: ${{ vars.PROD_BASE_URL }}
+          RELEASE_DRY_RUN: ${{ vars.RELEASE_DRY_RUN }}
+          IMAGE_PREFIX: ${{ needs.publish-images.outputs.image_prefix }}
+          IMAGE_TAG: ${{ needs.publish-images.outputs.image_tag }}
+        run: infra/deploy/deploy-over-ssh.sh deploy production
+
+  rollback:
+    name: Rollback Production Release
+    # After a failure, only when the new version had started: otherwise the old one is still running
+    if: >-
+      ${{ always() && needs.preflight.result == 'success' && (inputs.rollback_tag != '' ||
+      (needs.deploy-production.result == 'failure' && needs.deploy-production.outputs.rollout_started == 'true')) }}
+    needs:
+      - preflight
+      - deploy-production
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.PROD_BASE_URL }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Execute scripted production rollback
+        env:
+          DEPLOY_HOST: ${{ secrets.PROD_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.PROD_DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.PROD_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.PROD_SSH_KNOWN_HOSTS }}
+          BASE_URL: ${{ vars.PROD_BASE_URL }}
+          RELEASE_DRY_RUN: ${{ vars.RELEASE_DRY_RUN }}
+          OWNER: ${{ github.repository_owner }}
+          IMAGE_TAG: ${{ inputs.rollback_tag || vars.PROD_LAST_KNOWN_GOOD_TAG }}
+        run: |
+          set -euo pipefail
+          OWNER_LOWER="$(echo "${OWNER}" | tr '[:upper:]' '[:lower:]')"
+          export IMAGE_PREFIX="${REGISTRY}/${OWNER_LOWER}/worksphere"
+          infra/deploy/deploy-over-ssh.sh rollback production

@@ -1,0 +1,13 @@
+record_type,organization_id,assignee_id,project_id,task_id,tasks_created,tasks_completed,completion_rate,avg_cycle_time_hours,total_events,status_transition_counts,current_status,priority,due_at,overdue_hours
+organization_metric,org-alpha,,,,3,1,0.3333,8.0,7,"{""IN_PROGRESS->DONE"": 1, ""TODO->BLOCKED"": 1, ""TODO->IN_PROGRESS"": 1, ""TODO->IN_REVIEW"": 1}",,,,
+organization_metric,org-beta,,,,2,1,0.5,6.0,4,"{""TODO->DONE"": 1, ""TODO->IN_PROGRESS"": 1}",,,,
+organization_metric,org-gamma,,,,2,1,0.5,24.0,3,"{""IN_PROGRESS->DONE"": 1}",,,,
+assignee_metric,org-alpha,user-alice,,,2,1,0.5,8.0,5,"{""IN_PROGRESS->DONE"": 1, ""TODO->IN_PROGRESS"": 1, ""TODO->IN_REVIEW"": 1}",,,,
+assignee_metric,org-alpha,user-bob,,,1,0,0.0,,2,"{""TODO->BLOCKED"": 1}",,,,
+assignee_metric,org-beta,user-carol,,,1,1,1.0,6.0,2,"{""TODO->DONE"": 1}",,,,
+assignee_metric,org-beta,user-dave,,,1,0,0.0,,2,"{""TODO->IN_PROGRESS"": 1}",,,,
+assignee_metric,org-gamma,user-eve,,,1,1,1.0,24.0,2,"{""IN_PROGRESS->DONE"": 1}",,,,
+overdue_item,org-alpha,user-bob,proj-core,task-102,,,,,,,BLOCKED,URGENT,2026-03-02T10:00:00+00:00,182.0
+overdue_item,org-alpha,user-alice,proj-core,task-103,,,,,,,IN_REVIEW,MEDIUM,2026-03-04T09:00:00+00:00,135.0
+overdue_item,org-beta,user-dave,proj-web,task-202,,,,,,,IN_PROGRESS,HIGH,2026-03-03T08:00:00+00:00,160.0
+overdue_item,org-gamma,,proj-mobile,task-302,,,,,,,TODO,URGENT,2026-03-03T11:00:00+00:00,157.0

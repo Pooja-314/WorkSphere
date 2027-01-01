@@ -20,15 +20,56 @@
     "format:check": "prettier --check .",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
-    "build": "npm run build --workspaces --if-present"
+    "build": "npm run build --workspaces --if-present",
+    "infra:up": "docker compose --env-file .env -f infra/docker/docker-compose.local.yml up -d",
+    "infra:down": "docker compose --env-file .env -f infra/docker/docker-compose.local.yml down",
+    "infra:ps": "docker compose --env-file .env -f infra/docker/docker-compose.local.yml ps",
+    "infra:logs": "docker compose --env-file .env -f infra/docker/docker-compose.local.yml logs -f",
+    "prisma:validate": "prisma validate",
+    "prisma:format": "prisma format",
+    "prisma:generate": "prisma generate",
+    "db:seed": "tsx prisma/seed.ts",
+    "test:db": "jest --config jest.db.config.mjs --runInBand",
+    "test:env": "tsx --test tests/unit/testEnv.test.ts",
+    "test:env:create": "tsx scripts/test-env.ts create",
+    "test:env:check": "tsx scripts/test-env.ts check",
+    "test:infra:up": "tsx scripts/test-env.ts up",
+    "test:infra:ps": "tsx scripts/test-env.ts ps",
+    "test:infra:logs": "tsx scripts/test-env.ts logs",
+    "test:infra:prepare": "tsx scripts/test-env.ts prepare",
+    "test:infra:down": "tsx scripts/test-env.ts down",
+    "test:infra:reset": "tsx scripts/test-env.ts reset",
+    "test:integration:db": "tsx scripts/test-env.ts test-db",
+    "test:integration:worker": "npm run test -w @worksphere/worker",
+    "test:integration:api": "npm run test -w @worksphere/api -- tests/integration"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.2.1",
+    "argon2": "^0.41.1"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
+    "@types/jest": "^29.5.14",
+    "@types/js-yaml": "^4.0.9",
+    "@types/node": "^22.10.2",
+    "@types/pg": "^8.11.10",
+    "dotenv": "^16.4.7",
     "eslint": "^9.17.0",
     "eslint-config-prettier": "^9.1.0",
     "globals": "^15.14.0",
+    "jest": "^29.7.0",
+    "js-yaml": "^4.3.3",
+    "pg": "^8.13.1",
     "prettier": "^3.4.2",
+    "prisma": "^6.2.1",
+    "ts-jest": "^29.2.5",
+    "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.19.1"
+  },
+  "overrides": {
+    "effect": "^3.22.1",
+    "deepmerge-ts": "^8.0.0",
+    "jsdom": "^29.1.1"
   }
 }

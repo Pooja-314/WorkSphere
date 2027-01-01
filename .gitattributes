@@ -1,0 +1,2 @@
+# Shell and SQL files run inside Linux containers, where Windows line endings break them.
+* text=auto eol=lf
